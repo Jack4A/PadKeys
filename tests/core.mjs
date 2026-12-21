@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {LearningPage, canLearn} from '../extension/learning.js';
 import {open} from './open.mjs';
-import {encode, Frequencies, hasKeyboard} from '../extension/core.js';
+import {encode, hasKeyboard} from '../extension/core.js';
 import {layouts, shifted} from '../extension/layouts.js';
 
 const pad = `N: Name="OnePlus Pad 2 Pro Keyboard"
@@ -53,29 +55,79 @@ assert.ok(query('ni').choices.slice(0, 5).some(c => c.word === '你好'));
 assert.equal(decoder.query('99').choices[0].word, '谢谢');
 assert.ok(decoder.query('6442').choices.some(c => c.word === '你好'));
 assert.equal(decoder.query('57').choices[0].word, '就是');
-const freq = new Frequencies([null, ['bad', 6], ['坏', -1]]);
-assert.equal(freq.counts.size, 0);
+let freq = new LearningPage('9', {terms: [null, {word: 'bad'}], links: [null]});
+assert.equal(freq.terms.length, 0);
 const prefer = () => decoder.query('943943', [], [], freq);
-const second = prefer().choices[1];
+const second = {...prefer().choices[1], code: '943943'};
+const first = {...prefer().choices[0], code: '943943'};
 assert.equal(second.word, '这些');
-assert.ok(freq.record(second));
+freq = freq.change(second, 'learn');
 assert.equal(prefer().choices[0].word, '谢谢');
-assert.ok(freq.record(second));
+freq = freq.change(second, 'learn');
 assert.equal(prefer().choices[0].word, '这些');
 assert.equal(prefer().sounds[0], 'zhe');
 assert.equal(decoder.query('943943', ['xie'], [], freq).choices[0].word, '谢谢');
 assert.equal(decoder.query('943943').choices[0].word, '谢谢');
-assert.equal(freq.record(decoder.query('6442').choices[0]), false);
-assert.equal(freq.record(decoder.query('946644866442674878326487248').choices[0]), false);
-assert.equal(freq.record({word: '12345', learnable: true}), false);
-assert.equal(freq.record({word: '一二三四五六七八九', learnable: true}), false);
+freq = freq.change(first, 'pin');
+assert.equal(prefer().choices[0].word, '谢谢');
+freq = freq.change(first, 'unpin');
+assert.equal(prefer().choices[0].word, '这些');
+freq = freq.change(first, 'learn').change(first, 'learn');
+assert.equal(prefer().choices[0].word, '谢谢');
+assert.ok(!canLearn('6442', decoder.query('6442').choices[0]));
+assert.ok(!canLearn('946644866442674878326487248', decoder.query('946644866442674878326487248').choices[0]));
+assert.ok(!canLearn('943943', {...first, word: '12345'}));
+assert.ok(!canLearn('943943', {...first, word: '一二三四五六七八九'}));
+freq = freq.change(second, 'pin');
 for (let i = 0; i < 512; i++)
-    freq.record({word: String.fromCodePoint(0x4e00 + i), learnable: true});
-assert.equal(freq.counts.size, 512);
-assert.equal(freq.counts.has('这些'), false);
+    freq = freq.change({...first, word: String.fromCodePoint(0x4e00 + i)}, 'learn');
+assert.equal(freq.terms.length, 64);
+assert.ok(freq.pinned(second));
 for (let i = 0; i < 100; i++)
-    freq.record(second);
-assert.ok(freq.counts.get('这些') <= 64 && freq.counts.size <= 512);
+    freq = freq.change(first, 'learn');
+assert.ok(freq.terms.every(row => row.n <= 64));
+assert.equal(prefer().choices[0].word, '这些');
+freq = freq.change(second, 'forget');
+assert.equal(prefer().choices[0].word, '谢谢');
+
+const mi = {code: '64', py: 'mi', word: '米'};
+const hao = {code: '426', py: 'hao', word: '好'};
+let page = new LearningPage('6').change(mi, 'learn', true);
+page = page.change({...mi, word: '密'}, 'learn', true);
+assert.equal(decoder.query('64', [], [], page).sounds[0], 'mi');
+assert.equal(decoder.query('64426', [], [], page).choices[0].word, '你好');
+page = page.link(mi, hao);
+assert.deepEqual(page.suggest(mi), []);
+page = page.link(mi, hao);
+assert.equal(page.suggest(mi)[0].word, '好');
+const custom = decoder.query('64426', [], [], page).choices[0];
+assert.equal(custom.word, '米好');
+assert.equal(decoder.query('64426', ['ni'], [], page).choices[0].word, '你好');
+assert.notEqual(decoder.query('64426', [], [3], page).choices[0]?.word, '米好');
+assert.equal(page.change({...custom, code: '64426'}, 'forget').suggest(mi).length, 0);
+const samples = fs.readFileSync(new URL('./t9-samples.txt', import.meta.url), 'utf8').trim().split(/\r?\n/);
+let pairs = 0, steps = 0;
+for (const py of samples) {
+    const code = encode(py), pins = [];
+    for (const p of py.split(' ')) {
+        assert.ok(decoder.query(code, pins).sounds.includes(p), py);
+        pins.push(p);
+        steps++;
+    }
+    assert.equal(decoder.query(code, pins).choices[0]?.py, py);
+}
+for (const code of new Set(samples.map(encode))) {
+    const x = decoder.query(code).choices[0];
+    if (!x.learnable || encode(x.py) !== code || !x.py.includes(' ')) continue;
+    const short = encode(x.py.split(' ').map(s => s[0]).join(''));
+    const old = decoder.query(short).choices[0]?.word;
+    if (!old) continue;
+    const item = {...x, code};
+    const memory = new LearningPage(code[0]).change(item, 'learn', true).change(item, 'learn', true);
+    assert.equal(decoder.query(short, [], [], memory).choices[0]?.word, old);
+    pairs++;
+}
+console.log('PASS', steps, 'syllable selections,', pairs, 'isolated short codes');
 for (const [code, sounds] of decoder.sounds) {
     for (const py of sounds) {
         const {choices} = decoder.query(code, [py]);

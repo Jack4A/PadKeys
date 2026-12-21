@@ -33,6 +33,9 @@ if [[ -n "${1:-}" ]]; then
 else
     python3 build.py "$dest/wx.idx"
 fi
+if [[ ${SEED_HISTORY:-0} == 1 ]]; then
+    node tests/seed.mjs "$XDG_STATE_HOME"
+fi
 if [[ ${MEMORY:-0} == 1 ]]; then
     export IDLE=1
     sed -i '/^    enable() {/a\        if (!this.testing) { this.testing = true; memoryTest(this).catch(console.error); return; }' "$dest/extension.js"
@@ -44,7 +47,11 @@ if [[ ${MEMORY:-0} == 1 ]]; then
 else
     sed -i '/this.watchFocus();/a\        runTest(this).catch(console.error);' "$dest/extension.js"
     if [[ ${IDLE:-0} == 1 ]]; then
-        cat tests/idle.js >> "$dest/extension.js"
+        if [[ ${PERF:-0} == 1 ]]; then
+            cat tests/perf.js >> "$dest/extension.js"
+        else
+            cat tests/idle.js >> "$dest/extension.js"
+        fi
     else
         mkdir "$HOME/input"
         sed -i "s|'/dev/input'|GLib.get_home_dir() + '/input'|" "$dest/extension.js"
@@ -71,7 +78,7 @@ if [[ ${IDLE:-0} != 1 ]]; then
 fi
 # Natural memory runs also wait for ordinary typing and post-hide samples.
 timeout=64
-if [[ ${MEMORY_NATURAL:-0} == 1 || ${T9_CHECK:-0} == 1 ]]; then timeout=96; fi
+if [[ ${MEMORY_NATURAL:-0} == 1 || ${T9_CHECK:-0} == 1 ]]; then timeout=132; fi
 for ((i=0; i<timeout; i++)); do
   if test -f "$HOME/done"; then break; fi
   sleep 0.5
@@ -84,7 +91,9 @@ if [[ ${MEMORY:-0} == 1 ]]; then
     exit $?
 fi
 if [[ ${IDLE:-0} == 1 ]]; then
-    grep -q 'PKTEST idle' "$HOME/shell.log" && test -f "$HOME/done"
+    marker=idle
+    if [[ ${PERF:-0} == 1 ]]; then marker=perf; fi
+    grep -q "PKTEST $marker" "$HOME/shell.log" && test -f "$HOME/done"
     exit $?
 fi
 grep -E '^(ENTRY|CTRL)' "$HOME/client.log"
@@ -92,9 +101,11 @@ test -f "$HOME/done"
 grep -q 'PKTEST language-roundtrip true' "$HOME/shell.log"
 if [[ ${T9_CHECK:-0} == 1 ]]; then
     grep -q 'PKTEST t9-pins true' "$HOME/shell.log"
+    grep -q 'PKTEST mobile true' "$HOME/shell.log"
+    grep -q '^ENTRY 你好中国谢谢这些这些米好$' "$HOME/client.log"
     grep -q 'PKTEST learned true' "$HOME/shell.log"
     grep -q '^ENTRY 你好中国谢谢这些这些Ab$' "$HOME/client.log"
-    test "$(stat -c %a "$XDG_STATE_HOME/padkeys/frequent.json")" = 600
+    test "$(stat -c %a "$XDG_STATE_HOME/padkeys/nine-9.json")" = 600
 else
     grep -q '^ENTRY 你好中国Ab$' "$HOME/client.log"
 fi

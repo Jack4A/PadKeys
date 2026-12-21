@@ -72,7 +72,13 @@ async function runTest(ext) {
                 throw new Error('Missing T9 candidate ' + word);
             await tap(['clear']);
         }
-        const sound = py => ext.spell.get_children().find(button => button.label === py);
+        const sound = py => [...ext.buttons.values(), ...ext.spellSlots].find(button => button.visible && button.label === py);
+        await tap(['t9']);
+        await poke(sound('zai'));
+        if (ext.code !== '924' || ext.pins[0] !== 'zai') throw new Error('Incomplete syllable');
+        await poke(ext.buttons.get('BackSpace'));
+        if (ext.code !== '9' || ext.pins.length) throw new Error('Undo completion');
+        await poke(ext.buttons.get('clear'));
         await tap(['t6', 't4']);
         await poke(sound('mi'));
         if (ext.choices[0]?.word !== '米' || ext.pins[0] !== 'mi')
@@ -120,14 +126,55 @@ async function runTest(ext) {
         }
         ext.dropData();
         await sleep(250);
-        if (ext.history.frequencies)
+        if (ext.history.pages.size || ext.history.pending.size || ext.history.undo || ext.history.previous)
             throw new Error('Retained word history after closing');
         ext.digits('943943');
-        const counts = ext.history.frequencies.counts;
-        if (ext.choices[0].word !== '这些' || counts.get('这些') !== 2 ||
-            counts.get('中国') !== 1 || counts.get('谢谢') !== 1 || counts.size !== 3)
+        const rows = ext.history.open('9').terms;
+        const count = word => rows.find(row => row.word === word)?.n;
+        if (ext.choices[0].word !== '这些' || count('这些') !== 2 ||
+            count('中国') !== 1 || count('谢谢') !== 1 || rows.length !== 3)
             throw new Error('Wrong selection history or ranking');
+        const manage = async (word, command) => {
+            await sleep(100);
+            const candidate = ext.wordSlots.find(b => b.label === word && b.visible);
+            down(candidate);
+            await sleep(610);
+            up();
+            await sleep(90);
+            if (ext.menuChoice?.word !== word || !sound(command))
+                throw new Error('Failed to open ' + command);
+            await poke(sound(command));
+            if (ext.menuChoice || !ext.code)
+                throw new Error('Unexpected menu commit');
+        };
+        await manage('谢谢', '置顶');
+        if (ext.choices[0].word !== '谢谢') throw new Error('Not pinned');
+        await manage('谢谢', '取消置顶');
+        if (ext.choices[0].word !== '这些') throw new Error('Not unpinned');
+        await manage('这些', '删除记忆');
+        if (ext.choices[0].word !== '谢谢') throw new Error('Not forgotten');
         ext.press('clear');
+        ext.digits('64426');
+        await sleep(180);
+        await poke(sound('mi'));
+        if (ext.choices[0].word !== '米糕') throw new Error('Wrong sound');
+        await capture('sound');
+        await poke(sound('逐字'));
+        await poke(ext.wordSlots[0]);
+        if (ext.code !== '426' || ext.segments[0]?.word !== '米') throw new Error('Lost suffix');
+        await poke(ext.buttons.get('BackSpace'));
+        if (ext.code !== '64426' || !ext.single) throw new Error('Failed to undo segment');
+        await poke(ext.wordSlots[0]);
+        await poke(sound('hao'));
+        await poke(ext.wordSlots[0]);
+        await sleep(300);
+        if (!ext.history.open('6').terms.some(t => t.word === '米好' && t.picks === 1))
+            throw new Error('Did not learn segmented word');
+        await poke(ext.buttons.get('BackSpace'));
+        if (ext.history.open('6').terms.some(t => t.word === '米好'))
+            throw new Error('Did not roll back learning');
+        await poke(ext.buttons.get('BackSpace'));
+        log('mobile', true);
         log('learned', true);
     }
     await tap(['t6', 't4']);

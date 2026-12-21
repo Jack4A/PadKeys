@@ -66,6 +66,9 @@ async function memoryTest(ext) {
                 ext.decoder.decode(digits.slice(0, end));
         }
     }
+    if (GLib.getenv('SEED_HISTORY') === '1' &&
+        (ext.history.pages.size !== 2 || [...ext.history.pages.values()].some(p => p.terms.length !== 64 || p.links.length !== 16)))
+        throw new Error('History load test did not reach its cache limit');
     await measure('decoded');
     if (GLib.getenv('MEMORY_NINE_ONLY') !== '1') {
         ext.clearCode();
@@ -76,6 +79,7 @@ async function memoryTest(ext) {
     ext.dismiss();
     await measure('hidden');
     if (ext.kb.visible || ext.blur || ext.buttons || ext.bar || ext.spell ||
+        ext.history?.pages.size || ext.history?.undo || ext.history?.previous ||
         ext.decoder || ext.indexStream || ext.choices.length || ext.code || ext.body.get_n_children())
         throw new Error('PadKeys retained controls, blur or T9 resources after hiding');
     if (natural) {

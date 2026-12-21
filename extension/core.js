@@ -70,53 +70,6 @@ export class PageIndex {
 
 const byCost = (a, b) => a.cost - b.cost;
 
-// Keep aggregate counts for short dictionary terms only. Never learn
-// generated sentences, unfinished completions or raw key sequences.
-const isTerm = word => typeof word === 'string' && /^\p{Script=Han}{1,8}$/u.test(word);
-
-export class Frequencies {
-    constructor(records = []) {
-        this.counts = new Map();
-        if (!Array.isArray(records))
-            return;
-        for (const row of records.slice(-512)) {
-            if (Array.isArray(row) && isTerm(row[0]) &&
-                Number.isInteger(row[1]) && row[1] > 0 && row[1] <= 64)
-                this.counts.set(row[0], row[1]);
-        }
-    }
-
-    record({word, learnable}) {
-        if (!learnable || !isTerm(word))
-            return false;
-        const count = this.counts.get(word) ?? 0;
-        // Age older preferences so a new favourite can overtake them.
-        if (count === 64) {
-            for (const [key, n] of this.counts) {
-                if (n === 1)
-                    this.counts.delete(key);
-                else
-                    this.counts.set(key, n >> 1);
-            }
-        }
-        this.counts.delete(word);
-        remember(this.counts, word, count === 64 ? 33 : count + 1, 512);
-        return true;
-    }
-
-    rank(choices) {
-        if (!this.counts.size)
-            return choices;
-        const score = item => item.learnable ? this.counts.get(item.word) ?? 0 : 0;
-        if (!choices.some(item => score(item) >= 2))
-            return choices;
-        // Keep Wanxiang order for ties and one-off selections. Pinned
-        // syllables can return a shared lookup array, so sort a copy.
-        const weight = item => Math.max(1, score(item));
-        return choices.slice().sort((a, b) => weight(b) - weight(a));
-    }
-}
-
 function ranked(options, limit) {
     const seen = new Set();
     const result = [];
@@ -208,7 +161,7 @@ export class Decoder {
         const n = code.length;
         if (pins.length === 1 && fixed === n) {
             const pinned = this.lookup('0' + pins[0]);
-            return {choices: frequencies?.rank(pinned) ?? pinned, sounds: []};
+            return {choices: frequencies?.rank(code, pinned, py => py === pins[0]) ?? pinned, sounds: []};
         }
         const paths = Array.from({length: n + 1}, () => []);
         paths[0].push({word: '', py: '', cost: 0});
@@ -266,13 +219,24 @@ export class Decoder {
                     paths[n].push({...item, cost: item.cost + 85});
         }
         const base = ranked(paths[n], 36);
-        const choices = frequencies?.rank(base) ?? base;
+        const choices = frequencies?.rank(code, base, constrained ? py => matches(py, 0) : null) ?? base;
         const sounds = edges[fixed].flatMap(edge => edge.sounds);
         const order = new Map();
         for (const choice of choices) {
             const py = choice.py.split(' ')[pins.length];
             if (!order.has(py))
                 order.set(py, order.size);
+        }
+        // A single remaining digit often has no standalone syllable.
+        // Offer the dictionary's real readings as explicit completions.
+        if (n - fixed === 1 && !breaks.includes(n)) {
+            for (const py of order.keys()) {
+                if (sounds.length >= 12)
+                    break;
+                if (py && py.length > 1 && encode(py)[0] === code[fixed] &&
+                    this.sounds.get(encode(py))?.includes(py) && !sounds.includes(py))
+                    sounds.push(py);
+            }
         }
         sounds.sort((a, b) => (order.get(a) ?? 99) - (order.get(b) ?? 99) || b.length - a.length);
         return {choices, sounds};

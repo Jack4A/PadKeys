@@ -8,7 +8,8 @@ import {Keyboard} from 'resource:///org/gnome/shell/ui/keyboard.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import {FocusListener} from './focus.js';
-import {hasKeyboard} from './core.js';
+import {canLearn} from './learning.js';
+import {encode, hasKeyboard} from './core.js';
 import {openDictionary, WordHistory} from './dictionary.js';
 import {groups, layouts, names, shifted} from './layouts.js';
 
@@ -19,6 +20,7 @@ const tabs = {abc: '26 键拼音', nine: '九键拼音', full: '全键盘'};
 // same columns on both layouts. The language key stays under the finger.
 const columns = (layout, units) => Math.round(units * (layout === 'nine' ? 20 : 10));
 const P = Clutter.InputContentPurpose;
+const soundKeys = [',', '.', '?'];
 const repeatable = ['BackSpace', 'Left', 'Right', 'Up', 'Down', 'Delete'];
 const later = (ms, fn) => GLib.timeout_add_once(GLib.PRIORITY_DEFAULT, ms, fn);
 const cancel = id => { if (id) GLib.Source.remove(id); return 0; };
@@ -243,6 +245,7 @@ export default class PadKeys extends Extension {
             this.external = state !== 'off';
             this.secret = state === 'private';
             if (!this.external) {
+                this.reset();
                 if (!this.forced)
                     this.kb.close();
             } else if (global.display.focus_window && !this.hardware) {
@@ -453,6 +456,7 @@ export default class PadKeys extends Extension {
     }
 
     reset() {
+        this.history?.reset();
         this.releaseAll();
         this.stopRepeat();
         this.clearCode();
@@ -464,9 +468,18 @@ export default class PadKeys extends Extension {
             this.draw();
     }
 
+    cancelMenu() {
+        this.menuTimer = cancel(this.menuTimer);
+        this.menuActor = this.menuChoice = null;
+    }
+
     clearCode() {
+        this.cancelMenu();
+        this.segments = [];
+        this.single = false;
         this.code = '';
         this.pins = [];
+        this.pinLengths = [];
         this.breaks = [];
         this.choices = [];
         this.sounds = [];
@@ -538,6 +551,7 @@ export default class PadKeys extends Extension {
         let down = false;
         let target;
         let slot = null;
+        let held = false;
         const press = (finger = null) => {
             if (down)
                 return Clutter.EVENT_STOP;
@@ -545,6 +559,21 @@ export default class PadKeys extends Extension {
             slot = finger;
             down = true;
             actor.add_style_pseudo_class('active');
+            held = false;
+            if (actor._pkChoice && !this.single && !this.segments.length &&
+                canLearn(this.code || target.code, target)) {
+                this.menuTimer = cancel(this.menuTimer);
+                this.menuActor = actor;
+                this.menuTimer = later(480, () => {
+                    this.menuTimer = 0;
+                    this.menuActor = null;
+                    if (actor._pkChoice !== target || !actor.visible || !this.chinese || this.committing)
+                        return;
+                    held = true;
+                    this.menuChoice = {...target, code: this.code || target.code};
+                    this.toolbar();
+                });
+            }
             if (holdId) {
                 this.hold(holdId);
             } else if (repeat) {
@@ -564,6 +593,8 @@ export default class PadKeys extends Extension {
                 return Clutter.EVENT_STOP;
             if (repeat)
                 this.stopRepeat();
+            if (this.menuActor === actor)
+                this.cancelMenu();
             actor.remove_style_pseudo_class('active');
             actor.set_hover(false);
             down = false;
@@ -573,7 +604,7 @@ export default class PadKeys extends Extension {
                 this.lift(holdId, ok);
                 if (!ok)
                     toggle(actor, 'pk-on', this.keys.has(holdId));
-            } else if (ok && !repeat && unchanged && actor.visible) {
+            } else if (ok && !held && !repeat && unchanged && actor.visible) {
                 fn();
             }
             return Clutter.EVENT_STOP;
@@ -618,6 +649,7 @@ export default class PadKeys extends Extension {
     }
 
     clearLayout() {
+        this.cancelMenu();
         this.body.destroy_all_children();
         this.wordSlots = this.spellSlots = this.editTools = null;
         this.drawnLayout = this.words = this.barState = null;
@@ -702,7 +734,7 @@ export default class PadKeys extends Extension {
             else if (id === 'space')
                 label = this.layout === 'full' ? '空格' : this.chinese ? '拼音' : '空格';
             else if (this.chinese && !this.page && this.layout !== 'full')
-                label = ({',': '，', '.': '。', '?': '？'})[id] ?? label;
+                label = button._pkSound ?? ({',': '，', '.': '。', '?': '？'})[id] ?? label;
             const icon = {Shift: 'shift', BackSpace: 'delete'}[id];
             if (icon) {
                 if (!(button.get_child() instanceof St.Icon)) {
@@ -778,7 +810,7 @@ export default class PadKeys extends Extension {
 
     toolbar() {
         const im = panel();
-        const local = this.code && this.chinese && this.drawnLayout === 'nine';
+        const local = (this.code || this.choices.length) && this.chinese && this.drawnLayout === 'nine';
         const table = local ? this.choices : im?.table;
         const words = local ? table.map(item => item.word)
             : !this.privateField && im?.showLookupTable ? table : [];
@@ -787,13 +819,14 @@ export default class PadKeys extends Extension {
             this.wordPage = 0;
         }
         const state = JSON.stringify([this.width, this.mode, words, local ? null : im?.cursor, this.code,
-            this.pins, this.breaks, this.spellPage]);
+            this.pins, this.breaks, this.spellPage, this.single, this.segments.length, this.menuChoice?.word]);
         if (state === this.barState)
             return;
         this.barState = state;
         toggle(this.bar, 'pk-candidates', Boolean(local && words.length));
         if (!this.editTools || this.barWidth !== this.width) {
             this.barWidth = this.width;
+            this.cancelMenu();
             this.bar.destroy_all_children();
             this.spell?.destroy_all_children();
             this.wordSlots = [];
@@ -827,6 +860,7 @@ export default class PadKeys extends Extension {
                     const step = direction === 'Up' ? -1 : 1;
                     const target = Math.floor(start / limit) + step;
                     if (target >= 0 && target * limit < words.length) {
+                        this.cancelMenu();
                         this.wordPage = target;
                         this.barState = null;
                         this.toolbar();
@@ -838,6 +872,7 @@ export default class PadKeys extends Extension {
         }
         this.syncTools(this.bar, this.wordSlots, items);
         if (this.spell) {
+            this.updateSoundKeys();
             const spellings = [];
             this.spellingTools((label, style, action, expand = true) =>
                 spellings.push([label, style, action, expand]));
@@ -845,41 +880,104 @@ export default class PadKeys extends Extension {
         }
     }
 
+    // Reuse the three left-hand keys. The touch binding checks the
+    // action identity on release so a replaced reading cannot be selected.
+    updateSoundKeys() {
+        soundKeys.forEach((id, i) => {
+            const button = this.buttons.get(id);
+            const py = this.sounds[i];
+            const label = py ?? '，。？'[i];
+            if (button.label !== label)
+                button.label = label;
+            if (button._pkSound !== py) {
+                button._pkSound = py;
+                button._pkAction = py ? () => this.pinSound(py) : null;
+            }
+        });
+    }
+
+    pinSound(py) {
+        if (!this.sounds.includes(py) || this.committing)
+            return;
+        const fixed = this.pins.join('').length;
+        const end = fixed + py.length;
+        const code = end > this.code.length ? this.code.slice(0, fixed) + encode(py) : this.code;
+        if (code.length + this.segments.reduce((sum, s) => sum + s.py.length, 0) > 32)
+            return;
+        this.pinLengths.push(Math.min(this.code.length, end) - fixed);
+        this.pins.push(py);
+        this.digits(code);
+    }
+
+    unpinSound() {
+        const atEnd = this.pins.join('').length === this.code.length;
+        const extra = this.pins.pop().length - this.pinLengths.pop();
+        this.single = false;
+        this.digits(atEnd && extra ? this.code.slice(0, -extra) : this.code);
+    }
+
     spellingTools(slot) {
+        if (this.menuChoice) {
+            const item = this.menuChoice;
+            const pinned = this.history.open(item.code).pinned(item);
+            const finish = action => {
+                this.cancelMenu();
+                if (action) {
+                    const next = this.history.manage(item, action, !this.code);
+                    if (this.code)
+                        return this.digits(this.code);
+                    this.choices = next;
+                }
+                this.toolbar();
+            };
+            slot(item.word, 'pk-first', () => finish(null), false);
+            slot(pinned ? '取消置顶' : '置顶', '', () => finish(pinned ? 'unpin' : 'pin'));
+            slot('删除记忆', '', () => finish('forget'));
+            slot('取消', '', () => finish(null));
+            return;
+        }
         if (!this.code) {
             for (const id of ['!', ':', ';', '@', '-', '/', '(', ')'])
                 slot(id, '', () => this.press(id));
             return;
         }
-        const fixed = this.pins.join('').length;
+        if (this.segments.length)
+            slot(this.segments.map(s => s.word).join('').slice(-6) + ' ↶', 'pk-first', () => this.unstage(), false);
         const digits = [...this.code].map((d, i) => d + (this.breaks.includes(i + 1) ? "'" : '')).join('');
-        slot(digits.slice(-16), 'pk-code', () => {}, false);
+        slot(digits.slice(-12), 'pk-code', () => {}, false);
         const reading = this.choices[0]?.py ?? '';
-        if (reading && (fixed || reading.includes(' ')))
-            slot(reading.length > 24 ? '…' + reading.slice(-23) : reading, 'pk-first',
-                () => {
-                    if (this.pins.length) {
-                        this.pins.pop();
-                        this.digits(this.code);
-                    }
-                }, false);
-        if (fixed === this.code.length)
-            return;
-        const n = Math.max(2, Math.min(6, Math.floor((this.width - 450) / 85)));
-        const start = n * this.spellPage;
-        this.sounds.slice(start, start + n).forEach(py =>
-            slot(py, py === reading.split(' ')[this.pins.length] ? 'pk-on' : '', () => {
-                this.pins.push(py);
+        if (this.pins.length)
+            slot(this.pins.join('’').slice(-14) + ' ↶', 'pk-on', () => this.unpinSound(), false);
+        const rest = reading.split(' ').slice(this.pins.length).join(' ');
+        if (rest)
+            slot(rest.length > 16 ? rest.slice(0, 15) + '…' : rest, 'pk-first',
+                () => this.pinSound(rest.split(' ')[0]), false);
+        if (this.single || this.pins[0]?.length < this.code.length)
+            slot(this.single ? '整词' : '逐字', 'pk-on', () => {
+                this.single = !this.single;
                 this.digits(this.code);
-            }));
-        if (this.sounds.length > n)
+            }, false);
+        const n = Math.max(1, Math.min(6, Math.floor((this.width - 540) / 85)));
+        const start = 3 + n * this.spellPage;
+        this.sounds.slice(start, start + n).forEach(py => slot(py, '', () => this.pinSound(py)));
+        if (this.sounds.length > 3 + n)
             slot('换一组', '', () => {
-                this.spellPage = (this.spellPage + 1) % Math.ceil(this.sounds.length / n);
+                this.spellPage = (this.spellPage + 1) % Math.ceil((this.sounds.length - 3) / n);
                 this.toolbar();
             }, false);
     }
 
+    unstage() {
+        const segment = this.segments.pop();
+        this.pins = segment.pins;
+        this.pinLengths = segment.pinLengths;
+        this.breaks = segment.breaks;
+        this.single = true;
+        this.digits(segment.code);
+    }
+
     combo(id) {
+        this.history?.reset();
         const terminal = /term|ptyxis|console|kgx|kitty|alacritty|foot|konsole/i
             .test(global.display.focus_window?.get_wm_class());
         this.send(id, terminal && ['a', 'c', 'v'].includes(id) ? ['Ctrl', 'Shift'] : ['Ctrl']);
@@ -959,11 +1057,31 @@ export default class PadKeys extends Extension {
         const choice = this.choices[index];
         if (!choice || this.committing || !this.chinese)
             return;
+        if (this.single) {
+            const end = this.pins[0].length;
+            this.segments.push({word: choice.word, py: choice.py, pins: this.pins,
+                pinLengths: this.pinLengths, breaks: this.breaks, code: this.code});
+            this.pins = this.pins.slice(1);
+            this.pinLengths = this.pinLengths.slice(1);
+            this.breaks = this.breaks.filter(b => b > end).map(b => b - end);
+            this.single = false;
+            this.digits(this.code.slice(end));
+            return;
+        }
         const choices = this.choices;
         const target = global.display.focus_window;
         const current = () => this.active && this.kb.visible && this.chinese &&
             target === global.display.focus_window && choices === this.choices;
-        const word = choice.word + suffix;
+        const code = this.segments.map(s => encode(s.py)).join('') + (this.code || choice.code);
+        let selected = choice;
+        if (this.segments.length) {
+            const py = [...this.segments.map(s => s.py), choice.py].join(' ');
+            selected = {py, word: this.segments.map(s => s.word).join('') + choice.word,
+                learnable: encode(py) === code};
+        }
+        if (this.pins.length && !selected.learnable && selected.word.length <= 4 && encode(selected.py) === code)
+            selected = {...selected, learnable: true};
+        const word = selected.word + suffix;
         if (Main.inputMethod.currentFocus) {
             Main.inputMethod.commit(word);
         } else {
@@ -981,14 +1099,19 @@ export default class PadKeys extends Extension {
                 return;
             }
         }
-        if (current())
-            this.history?.record(choice);
+        if (!current())
+            return;
+        const next = this.history.record(code, selected, suffix, this.pins.length > 0 || this.segments.length > 0);
         this.clearCode();
+        this.choices = next;
         this.toolbar();
     }
 
     digits(code) {
-        if (code.length > 32)
+        this.cancelMenu();
+        if (this.history)
+            this.history.undo = null;
+        if (code.length + this.segments.reduce((sum, s) => sum + s.py.length, 0) > 32)
             return;
         if (!code) {
             this.clearCode();
@@ -998,9 +1121,11 @@ export default class PadKeys extends Extension {
         try {
             this.loadData();
             this.history ??= new WordHistory();
-            const {choices, sounds} = this.decoder.query(code, this.pins, this.breaks, this.history.open());
-            this.choices = choices;
-            this.sounds = sounds;
+            const page = this.history.open(code);
+            const query = this.single ? this.decoder.query(code.slice(0, this.pins[0].length),
+                [this.pins[0]], [], page) : this.decoder.query(code, this.pins, this.breaks, page);
+            this.choices = query.choices;
+            this.sounds = query.sounds;
         } catch (err) {
             this.clearCode();
             this.dropData();
@@ -1022,7 +1147,21 @@ export default class PadKeys extends Extension {
             return;
         }
         this.closePicker();
+        if (this.drawnLayout === 'nine' && soundKeys.includes(id) && this.buttons.get(id)._pkAction) {
+            this.buttons.get(id)._pkAction();
+            return;
+        }
+        if (id === 'BackSpace' && this.code && (this.single || this.segments.length)) {
+            if (this.single) {
+                this.single = false;
+                this.digits(this.code);
+            } else {
+                this.unstage();
+            }
+            return;
+        }
         if (/^t[2-9]$/.test(id)) {
+            this.single = false;
             if (this.chinese)
                 this.digits(this.code + id[1]);
             return;
@@ -1032,13 +1171,16 @@ export default class PadKeys extends Extension {
                 this.breaks.pop();
                 this.digits(this.code);
             } else if (this.pins.join('').length === this.code.length) {
-                this.pins.pop();
-                this.digits(this.code);
+                this.unpinSound();
             } else {
                 this.digits(this.code.slice(0, -1));
             }
             return;
         }
+        if (id === 'BackSpace' && this.chinese && this.drawnLayout === 'nine')
+            this.history?.backspace();
+        else if (!this.code || ['clear', '123', 'more', 'back', 'lang'].includes(id))
+            this.history?.reset();
         if (id === 'Caps') {
             this.caps = !this.caps;
             this.labels();

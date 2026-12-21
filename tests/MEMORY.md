@@ -2,6 +2,21 @@
 
 测试机为 ARM64 平板，使用 GNOME Shell 50、Wayland、Fcitx 5 和 WowType。对照组为 [V3](https://github.com/Jack4A/PadKeys/commit/4a2bf281ce35347c4627550dd9dc073b31fb1c28)。测试不会安装扩展，也不会向当前桌面发送按键。
 
+## V4 分页记忆和手机式选音
+
+在独立 GNOME 会话里用 `SEED_HISTORY=1` 填入 8 页合成数据，每页 64 个词和 16 个搭配。按下方命令分别测试。在本机测绘制延迟时，额外在隔离会话中启用了 Blur My Shell 的 Tahoe 面板和两倍缩放。其余机器的模糊配置、后台负载与刷新率会影响结果。
+
+```bash
+dir="$HOME/.local/share/gnome-shell/extensions/padkeys@local.jack"
+IDLE=1 PERF=1 SEED_HISTORY=1 ANIMATIONS=true SIZE=3392x2400@120 bash tests/desktop.sh "$dir/wx.idx"
+MEMORY=1 MEMORY_NATURAL=1 MEMORY_SHORT=1 MEMORY_CANDIDATES=1 MEMORY_NINE_ONLY=1 SEED_HISTORY=1 bash tests/desktop.sh "$dir/wx.idx"
+IDLE=1 bash tests/desktop.sh "$dir/wx.idx"
+```
+
+- 91 次按键到下一次绘制完成的中位数为 6.98 ms，P95 为 15.33 ms，最大值 28.30 ms。同机旧版 0c04eaa 空记忆分别为 7.27、13.84 和 24.62 ms。各测一轮，不能据此断言整体更快。长尾仍有超过一帧的情况。
+- 未强制回收。空九键时 Shell 的 PSS 为 108473 KiB，输入“你好”和“中国”并显示候选后为 108845 KiB，增加 372 KiB，包括解码器、两页个人记录和候选控件。相对启用扩展前的整进程 PSS，输入时增加 2.50 MiB、刚收起时增加 2.51 MiB、约 5 秒后增加 8.54 MiB、停用后增加 8.77 MiB。进程数据含桌面自身波动，不能据此分离出扩展独占内存。
+- 收起后已检查候选控件、个人词页、撤销快照与词库索引释放。10 秒隐藏待机时，监测的 6 类回调均为零。此项未测整机电量。
+
 ## V4 九键候选刷新与点选
 
 在本机独立 GNOME 50 会话设置 3392 × 2400、120 Hz 虚拟显示器，开启 Blur my Shell 的 Tahoe 液态面板。对照 [a331130](https://github.com/Jack4A/PadKeys/commit/a331130) 与复用候选按钮的版本，各回放 91 个数字。每次调用按键处理函数后等 64 毫秒，以单调时钟测到舞台下一次 `after-paint` 回调。数据包含输入处理和绘制，不含手指触摸硬件、抬手时间和面板实际显示延迟。
