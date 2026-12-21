@@ -772,7 +772,9 @@ export default class PadKeys extends Extension {
         this.spell.destroy_all_children();
         const slot = (text, style, fn, expand = true) => tool(text, style, fn, expand, this.spell);
         if (!this.code) {
-            slot(this.chinese ? '九键拼音' : (this.privateField ? '英文' : this.pending || '英文连按'), 'pk-first', () => this.finishEnglish(), false);
+            if (!this.chinese)
+                slot(this.privateField ? '英文' : this.pending || '英文连按', 'pk-first',
+                    () => this.finishEnglish(), false);
             for (const id of ['!', ':', ';', '@', '-', '/', '(', ')'])
                 slot(id, '', () => this.press(id));
             return;

@@ -54,6 +54,7 @@ cd PadKeys-v3
 
 ## 内存和待机
 
+- 按键和候选栏优先共用苹方中等字重，减少首次显示后留在 GNOME 字体缓存中的文件映射。缺少该字体时系统会使用替代字体。收起不会强制整个桌面进行垃圾回收。
 - PadKeys 在 GNOME 50 中创建键盘时，跳过隐藏的系统按键布局，保留输入控制器。停用扩展时，如果触摸模式或辅助功能需要系统键盘，会重建原生按键。已经存在的系统键盘保留原布局，这种情况下节省的内存会少一些。
 - 监听设备节点的增删事件，同一键盘的多次通知会合并。输入焦点、输入法模式和候选词也由事件更新。待机时无需定期扫描设备或刷新界面。
 - 首次输入九键拼音时打开索引，复用 8 KiB 的原生读取缓冲区，最多保留 32 块和 512 条查询结果。连续输入时复用前缀，离开九键或收起键盘时关闭文件并释放缓存引用。
@@ -74,7 +75,7 @@ cd PadKeys-v3
 - `bash tests/desktop.sh` 在临时 HOME、独立 D-Bus 和无界面的 GNOME 中，用模拟触摸操作 GTK 4 输入框，并模拟实体键盘有无。该测试需要本机 GNOME、Fcitx 5、WowType、Kimpanel 和 Python GI 环境。
 - `SCHEME=prefer-dark SIZE=940x1310 MODULE=ibus bash tests/desktop.sh` 验证深色竖屏和直接使用输入法模块的应用。
 
-[26 键截图](previews/abc.png) · [九键截图](previews/nine.png) · [全键盘截图](previews/full.png) · [深色竖屏截图](previews/full-dark.png)
+[26 键截图](previews/abc.png) · [九键空闲截图](previews/nine-empty.png) · [九键输入截图](previews/nine.png) · [全键盘截图](previews/full.png) · [深色竖屏截图](previews/full-dark.png)
 
 ## 许可证
 

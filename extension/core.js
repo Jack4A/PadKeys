@@ -78,11 +78,21 @@ export class Decoder {
                 this.prefixes.set(d, []);
             this.prefixes.get(d).push(p);
         }
+        // Cache both penalties once. Candidate arrays from lookup() stay
+        // immutable and can be used directly across taps and backspaces.
+        this.completions = new Map();
+        for (const [part, values] of this.prefixes) {
+            this.completions.set(part, {
+                final: values.map((py, k) => ({py, cost: 112 + k})),
+                interior: values.map((py, k) => ({py, cost: 240 + k})),
+            });
+        }
     }
 
     lookup(code) {
-        if (this.cache.has(code))
-            return this.cache.get(code);
+        const cached = this.cache.get(code);
+        if (cached !== undefined)
+            return cached;
         let lo = 0;
         const data = typeof this.data === 'string' ? this.data : this.data.block(code);
         let hi = data.length;
@@ -127,24 +137,32 @@ export class Decoder {
         this.prefix = code.slice(0, common);
         for (let end = common + 1; end <= code.length; end++) {
             const options = new Map();
+            const last = end === code.length;
             for (let i = Math.max(0, end - 26); i < end; i++) {
                 const part = code.slice(i, end);
-                const words = [...this.lookup(part)];
-                if (end === code.length || words.length === 0) {
-                    for (const [k, py] of (this.prefixes.get(part) ?? []).entries())
-                        words.push({cost: (end === code.length ? 112 : 240) + k, py});
-                }
-                for (const prev of best[i]) {
-                    for (const word of words) {
-                        const py = (prev.py + ' ' + word.py).trim();
+                const words = this.lookup(part);
+                const suffixes = last || !words.length ? this.completions.get(part) : null;
+                const extra = last ? suffixes?.final : suffixes?.interior;
+                const count = words.length + (extra?.length ?? 0);
+                if (!count)
+                    continue;
+                for (let j = 0; j < best[i].length; j++) {
+                    const prev = best[i][j];
+                    const head = prev.py ? prev.py + ' ' : '';
+                    for (let k = 0; k < count; k++) {
+                        const word = k < words.length ? words[k] : extra[k - words.length];
+                        const py = head + word.py;
                         const cost = prev.cost + word.cost;
-                        if (cost < (options.get(py) ?? Infinity))
-                            options.set(py, cost);
+                        const old = options.get(py);
+                        if (!old)
+                            options.set(py, {py, cost});
+                        else if (cost < old.cost)
+                            old.cost = cost;
                     }
                 }
             }
-            const ranked = [...options].map(([py, cost]) => ({py, cost}))
-                .sort((a, b) => a.cost - b.cost);
+            // Updating a score in place preserves insertion order for ties.
+            const ranked = [...options.values()].sort((a, b) => a.cost - b.cost);
             if (end === code.length)
                 return ranked.slice(0, 24).map(item => item.py);
             best.push(ranked.slice(0, 5));

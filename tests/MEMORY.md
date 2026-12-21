@@ -2,7 +2,19 @@
 
 测试机为 ARM64 平板，使用 GNOME Shell 50、Wayland、Fcitx 5 和 WowType。对照组为 [V3](https://github.com/Jack4A/PadKeys/commit/4a2bf281ce35347c4627550dd9dc073b31fb1c28)。测试不会安装扩展，也不会向当前桌面发送按键。
 
-## 如何测量
+## 收起后的内存
+
+每个数字都是隔离桌面中 GNOME Shell 的 PSS 相对于本轮启用前的变化量，单位为 MiB。它会受桌面本身的缓存和回收影响，偶尔会出现负值。测试脚本会检查收起时的按键、候选栏、模糊效果、解码器和索引文件是否已释放。
+
+在 [原 V4](https://github.com/Jack4A/PadKeys/commit/9de261b47eaef302dcbdb7b367935849681ee87d) 的一次复测中，收起后增加 15.64 MiB，停用后仍为 15.71 MiB。对比同一进程的 `/proc/<pid>/smaps`，约 10 MiB 来自 SF Pro、苹方和 Noto CJK 的文件映射。这些文件页可由系统回收。
+
+按键、标点和候选栏现在共用一个中等字重，九键解码会复用半拼候选并跳过无匹配的路径。按原方法，在每个阶段强制回收后测量，三轮收起时的增量为 0.63、2.48 和 −0.04 MiB。这个测试反映回收后的情况。扩展运行时不会主动触发全桌面垃圾回收。
+
+开启 `MEMORY_NATURAL=1` 可以跳过测试脚本的强制回收。配合 `MEMORY_SHORT=1`，用 160 毫秒的间隔回放“你好”和“中国”的 13 个数字前缀，再切换到全键盘并收起。三轮收起后的增量分别为 3.33、3.48、1.78 MiB，约 5 秒后为 4.47、5.99、3.90 MiB。测试只回放解码和布局切换，实际应用的候选词、字体、窗口和渲染负载还会影响结果。
+
+大量连续输入时，临时分配会在桌面回收前留存。用同一版解码器和字体设置进行 464 次无间隔回放时，取消强制回收的两轮收起增量为 14.12 和 13.60 MiB。2 MiB 只能作为目标，不能作为常驻内存上限。
+
+## 初版 V4 与 V3 对照
 
 每轮创建独立 HOME、D-Bus 和 1280 × 850 虚拟屏幕。用同一个测试脚本和词库，交替运行 V3 和 V4 各 5 次，再单独运行 Rust 对照组 5 次。每轮都先导入扩展模块，等概览关闭和桌面稳定后再测启用前的基线。只在测试环境中强制运行垃圾回收。
 
@@ -37,6 +49,8 @@ dir="$HOME/.local/share/gnome-shell/extensions/padkeys@local.jack"
 node tests/core.mjs "$dir/t9.idx"
 gjs -m tests/dictionary.js "$dir"
 MEMORY=1 bash tests/desktop.sh "$dir/t9.idx"
+MEMORY=1 MEMORY_NATURAL=1 MEMORY_SHORT=1 bash tests/desktop.sh "$dir/t9.idx"
+MEMORY=1 MEMORY_NATURAL=1 bash tests/desktop.sh "$dir/t9.idx"
 IDLE=1 bash tests/desktop.sh "$dir/t9.idx"
 SIZE=1440x1024 ANIMATIONS=true bash tests/desktop.sh "$dir/t9.idx"
 NATIVE=true SCHEME=prefer-dark SIZE=940x1310 MODULE=ibus bash tests/desktop.sh "$dir/t9.idx"

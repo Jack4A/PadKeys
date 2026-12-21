@@ -68,7 +68,10 @@ if [[ ${IDLE:-0} != 1 ]]; then
     WAYLAND_DISPLAY=wayland-0 GDK_BACKEND=wayland GTK_IM_MODULE=${MODULE:-wayland} python3 tests/entry.py > "$HOME/client.log" 2>&1 &
     client=$!
 fi
-for i in {1..48}; do
+# Natural memory runs also wait for ordinary typing and post-hide samples.
+timeout=48
+if [[ ${MEMORY_NATURAL:-0} == 1 ]]; then timeout=72; fi
+for ((i=0; i<timeout; i++)); do
   if test -f "$HOME/done"; then break; fi
   sleep 0.5
 done

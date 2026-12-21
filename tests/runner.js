@@ -48,6 +48,9 @@ async function runTest(ext) {
     await capture('abc');
     await tap(['space']);
     await poke(ext.switches.get_child_at_index(1));
+    if (ext.spell.get_children().map(button => button.label).join('') !== '!:;@-/()')
+        throw new Error('Unexpected nine-key punctuation row');
+    await capture('nine-empty');
     await tap(['t9','t4','t6','t6','t4','t4','t8','t6']);
     log('paged', !!ext.indexStream && ext.decoder.data.blocks.size <= 32);
     await capture('nine');
