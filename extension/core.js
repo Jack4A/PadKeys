@@ -68,18 +68,31 @@ export class PageIndex {
     }
 }
 
-const byCost = (a, b) => a.cost - b.cost;
+const empty = Object.freeze([]);
 
-function ranked(options, limit) {
+// Each dictionary item extends a sorted list of prefixes. Merge just
+// enough heads to fill the beam. Equal costs keep dictionary insertion
+// order, including across homophones and duplicate phrases.
+function ranked(groups, limit) {
     const seen = new Set();
     const result = [];
-    for (const item of options.sort(byCost)) {
-        if (seen.has(item.word))
-            continue;
-        seen.add(item.word);
-        result.push(item);
-        if (result.length === limit)
+    while (result.length < limit) {
+        let best = null;
+        for (const group of groups) {
+            if (group.cost !== Infinity && (!best || group.cost < best.cost))
+                best = group;
+        }
+        if (!best)
             break;
+        const {heads, item, cost, penalty} = best;
+        const head = heads[best.pos++];
+        best.cost = best.pos < heads.length ? heads[best.pos].cost + item.cost + penalty : Infinity;
+        const word = head.word + item.word;
+        if (seen.has(word))
+            continue;
+        seen.add(word);
+        result.push({word, cost, py: head.py ? head.py + ' ' + item.py : item.py,
+            learnable: !head.word && item.learnable && (!penalty || best.shortcut)});
     }
     return result;
 }
@@ -91,6 +104,9 @@ export class Decoder {
     constructor(data) {
         this.data = data;
         this.cache = new Map();
+        // Invalid digit spans recur while a phrase grows. Keep them
+        // separately so they never evict parsed words or index blocks.
+        this.misses = new Map();
         this.sounds = new Map();
         for (const py of data.syllables) {
             const code = encode(py);
@@ -104,6 +120,8 @@ export class Decoder {
         const cached = this.cache.get(code);
         if (cached)
             return cached;
+        if (this.misses.has(code))
+            return empty;
         const block = this.data.block(code);
         const key = code + '\t';
         const first = block.startsWith(key);
@@ -116,7 +134,11 @@ export class Decoder {
                 items.push({cost: Number(cost), py, word, learnable: !code.endsWith('1')});
             }
         }
-        return items.length > 48 ? items : remember(this.cache, code, items, 128);
+        if (!items.length)
+            remember(this.misses, code, true, 384);
+        else if (items.length <= 48)
+            remember(this.cache, code, items, 128);
+        return items;
     }
 
     // A separator forbids a single syllable crossing that offset. Pinned
@@ -164,7 +186,10 @@ export class Decoder {
             return {choices: frequencies?.rank(code, pinned, py => py === pins[0]) ?? pinned, sounds: []};
         }
         const paths = Array.from({length: n + 1}, () => []);
-        paths[0].push({word: '', py: '', cost: 0});
+        const root = [{word: '', py: '', cost: 0}];
+        const extend = (end, heads, item, penalty, shortcut = false) => {
+            paths[end].push({heads, item, penalty, shortcut, pos: 0, cost: heads[0].cost + item.cost + penalty});
+        };
         const constrained = fixed || breaks.length;
         const matches = (py, start) => {
             for (const p of py.split(' ')) {
@@ -175,22 +200,15 @@ export class Decoder {
             return true;
         };
         for (let i = 0; i < n; i++) {
-            if (!paths[i].length)
+            if (i && !paths[i].length)
                 continue;
-            const heads = ranked(paths[i], 16);
+            const heads = i ? ranked(paths[i], 16) : root;
             const append = (end, items, penalty = 0) => {
                 let used = 0;
                 for (const item of items) {
                     if (constrained && !penalty && !matches(item.py, i))
                         continue;
-                    for (const head of heads) {
-                        paths[end].push({
-                            word: head.word + item.word,
-                            py: head.py ? head.py + ' ' + item.py : item.py,
-                            cost: head.cost + item.cost + penalty,
-                            learnable: i === 0 && !penalty,
-                        });
-                    }
+                    extend(end, heads, item, penalty);
                     if (++used >= (i === 0 && end === n ? 48 : 6))
                         break;
                 }
@@ -213,10 +231,10 @@ export class Decoder {
         }
         if (!constrained) {
             for (const item of this.lookup(code + '0'))
-                paths[n].push({...item, cost: item.cost + (complete ? 44 : 32)});
+                extend(n, root, item, complete ? 44 : 32, true);
             if (complete)
                 for (const item of this.lookup(code + '1'))
-                    paths[n].push({...item, cost: item.cost + 85});
+                    extend(n, root, item, 85);
         }
         const base = ranked(paths[n], 36);
         const choices = frequencies?.rank(code, base, constrained ? py => matches(py, 0) : null) ?? base;

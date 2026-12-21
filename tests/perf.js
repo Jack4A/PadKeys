@@ -13,6 +13,7 @@ async function runTest(ext) {
     if (ext.drawnLayout !== 'nine' || !ext.chinese)
         throw new Error('Nine-key Chinese input unavailable');
     const samples = [];
+    const handlers = [];
     const long = '946644866442674878326487248';
     let start = null;
     const signal = global.stage.connect('after-paint', () => {
@@ -25,6 +26,7 @@ async function runTest(ext) {
         for (const digit of code) {
             start = GLib.get_monotonic_time();
             ext.press('t' + digit);
+            handlers.push((GLib.get_monotonic_time() - start) / 1000);
             await wait(64);
             if (start !== null)
                 throw new Error('No frame within one key interval');
@@ -36,9 +38,11 @@ async function runTest(ext) {
     }
     global.stage.disconnect(signal);
     samples.sort((a, b) => a - b);
-    const p = n => samples[Math.ceil(samples.length * n) - 1];
+    handlers.sort((a, b) => a - b);
+    const p = (n, times = samples) => times[Math.ceil(times.length * n) - 1];
     console.log('PKTEST perf', JSON.stringify({keys: samples.length, median: p(.5), p95: p(.95),
-        max: p(1), glass: !!ext.blur || ext.kb.has_style_class_name('bms-keyboard-surface')}));
+        max: p(1), handlerMedian: p(.5, handlers), handlerP95: p(.95, handlers),
+        glass: !!ext.blur || ext.kb.has_style_class_name('bms-keyboard-surface')}));
     ext.dismiss();
     await Main.extensionManager._callExtensionDisable(ext.uuid);
     GLib.file_set_contents(GLib.get_home_dir() + '/done', 'done');

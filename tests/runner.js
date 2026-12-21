@@ -56,8 +56,39 @@ async function runTest(ext) {
     await tap(['t9','t4','t6','t6','t4','t4','t8','t6']);
     log('paged', !!ext.indexStream && ext.decoder.data.blocks.size <= 16 && ext.decoder.data.directories.size <= 4);
     await capture('nine');
-    await poke(ext.bar.get_first_child());
-    await sleep(360);
+    if (GLib.getenv('T9_CHECK') === '1' && !Main.inputMethod.currentFocus) {
+        // Slow the real AT-SPI insert. The next digits must survive, a
+        // correction edits only the pending composition, and it is never
+        // committed to the application automatically.
+        const insert = ext.listener.insert.bind(ext.listener);
+        ext.listener.insert = async (...args) => {
+            await sleep(300);
+            return insert(...args);
+        };
+        await poke(ext.bar.get_first_child());
+        if (!ext.committing) throw new Error('AT-SPI delay missing');
+        for (const id of ['t6', 't3', 'BackSpace', 't4', 't4', 't2', 't6'])
+            ext.press(id);
+        await sleep(600);
+        if (ext.pendingDigits || ext.code !== '64426' || ext.choices[0]?.word !== '你好')
+            throw new Error('Lost fast typing during commit');
+        ext.press('clear');
+        // A focus reset during a delayed response must not deliver the
+        // next digits to the new field or learn a second word.
+        ext.listener.insert = async () => { await sleep(100); return true; };
+        ext.digits('64');
+        const pending = ext.commitChoice(0);
+        ext.press('t9');
+        ext.reset();
+        await pending;
+        if (ext.pendingDigits || ext.code || ext.committing || ext.history.open('6').terms.length)
+            throw new Error('Stale input after focus reset');
+        ext.listener.insert = insert;
+        log('type-ahead', true);
+    } else {
+        await poke(ext.bar.get_first_child());
+        await sleep(360);
+    }
     // Verify local Hanzi and readings without a second conversion by WowType.
     if (GLib.getenv('T9_CHECK') === '1') {
         for (const [code, py, word] of [
@@ -87,6 +118,31 @@ async function runTest(ext) {
         if (ext.code !== '64' || ext.pins.length)
             throw new Error('Backspace must unpin before deleting digits');
         await poke(sound('ni'));
+        const swipe = async (dx, page) => {
+            const candidate = ext.wordSlots[2];
+            const [x, y] = candidate.get_transformed_position();
+            down(candidate);
+            await sleep(50);
+            for (const factor of [.45, 1]) {
+                touch.notify_touch_motion(GLib.get_monotonic_time(), 0,
+                    x + candidate.width / 2 + factor * dx, y + candidate.height / 2);
+                await sleep(50);
+            }
+            up();
+            await sleep(130);
+            if (ext.wordPage !== page || ext.code !== '64' || ext.menuChoice ||
+                ext.wordSlots[0].label !== ext.choices[page * ext.pageSize].word)
+                throw new Error('Page gesture selected a word or changed the wrong page');
+        };
+        await swipe(-74, 1);
+        await swipe(74, 0);
+        await swipe(74, 0);
+        await swipe(-30, 0);
+        await poke(ext.pageButtons[1]);
+        if (ext.wordPage !== 1) throw new Error('Next button');
+        await poke(ext.pageButtons[0]);
+        if (ext.wordPage !== 0) throw new Error('Previous button');
+        log('swipe', true);
         await tap(['sep', 't4', 't2', 't6']);
         if (ext.choices[0]?.word !== '你好' || ext.breaks[0] !== 2)
             throw new Error('Failed to retain a pin across new taps');

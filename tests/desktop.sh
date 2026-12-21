@@ -101,6 +101,10 @@ test -f "$HOME/done"
 grep -q 'PKTEST language-roundtrip true' "$HOME/shell.log"
 if [[ ${T9_CHECK:-0} == 1 ]]; then
     grep -q 'PKTEST t9-pins true' "$HOME/shell.log"
+    if [[ ${MODULE:-wayland} == ibus ]]; then
+        grep -q 'PKTEST type-ahead true' "$HOME/shell.log"
+    fi
+    grep -q 'PKTEST swipe true' "$HOME/shell.log"
     grep -q 'PKTEST mobile true' "$HOME/shell.log"
     grep -q '^ENTRY 你好中国谢谢这些这些米好$' "$HOME/client.log"
     grep -q 'PKTEST learned true' "$HOME/shell.log"

@@ -362,6 +362,7 @@ export default class PadKeys extends Extension {
     }
 
     dropData() {
+        this.pendingDigits = '';
         this.history?.close();
         this.decoder = null;
         this.indexStream?.close(null);
@@ -484,6 +485,7 @@ export default class PadKeys extends Extension {
         this.choices = [];
         this.sounds = [];
         this.committing = false;
+        this.pendingDigits = '';
         this.spellPage = 0;
     }
 
@@ -552,6 +554,8 @@ export default class PadKeys extends Extension {
         let target;
         let slot = null;
         let held = false;
+        let anchor = null;
+        let swiping = false;
         const press = (finger = null) => {
             if (down)
                 return Clutter.EVENT_STOP;
@@ -560,6 +564,7 @@ export default class PadKeys extends Extension {
             down = true;
             actor.add_style_pseudo_class('active');
             held = false;
+            swiping = false;
             if (actor._pkChoice && !this.single && !this.segments.length &&
                 canLearn(this.code || target.code, target)) {
                 this.menuTimer = cancel(this.menuTimer);
@@ -593,6 +598,7 @@ export default class PadKeys extends Extension {
                 return Clutter.EVENT_STOP;
             if (repeat)
                 this.stopRepeat();
+            anchor = null;
             if (this.menuActor === actor)
                 this.cancelMenu();
             actor.remove_style_pseudo_class('active');
@@ -604,7 +610,7 @@ export default class PadKeys extends Extension {
                 this.lift(holdId, ok);
                 if (!ok)
                     toggle(actor, 'pk-on', this.keys.has(holdId));
-            } else if (ok && !held && !repeat && unchanged && actor.visible) {
+            } else if (ok && !held && !swiping && !repeat && unchanged && actor.visible) {
                 fn();
             }
             return Clutter.EVENT_STOP;
@@ -621,17 +627,35 @@ export default class PadKeys extends Extension {
         actor.connect('touch-event', (_a, event) => {
             const finger = event.get_event_sequence().get_slot();
             switch (event.type()) {
-            case Clutter.EventType.TOUCH_BEGIN: return press(finger);
+            case Clutter.EventType.TOUCH_BEGIN:
+                if (!down && actor._pkChoice)
+                    anchor = event.get_coords();
+                return press(finger);
             case Clutter.EventType.TOUCH_CANCEL: return release(false, finger);
             case Clutter.EventType.TOUCH_UPDATE:
-                if (down && finger === slot && actor._pkChoice) {
-                    const [x, y] = event.get_coords();
-                    const [left, top] = actor.get_transformed_position();
-                    const [width, height] = actor.get_transformed_size();
-                    const slop = 10 * St.ThemeContext.get_for_stage(global.stage).scale_factor;
-                    if (x < left - slop || x > left + width + slop ||
-                        y < top - slop || y > top + height + slop)
+                if (down && finger === slot && anchor && !held) {
+                    if (actor._pkChoice !== target)
                         return release(false, finger);
+                    const [x, y] = event.get_coords();
+                    const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+                    const dx = (x - anchor[0]) / scale;
+                    const dy = (y - anchor[1]) / scale;
+                    if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 2) {
+                        release(false, finger);
+                        this.turnPage(dx < 0 ? 1 : -1);
+                        return Clutter.EVENT_STOP;
+                    }
+                    const top = actor.get_transformed_position()[1];
+                    if (y < top - 10 * scale || y > top + actor.height + 10 * scale)
+                        return release(false, finger);
+                    if (Math.abs(dx) > 22) {
+                        // Continue tracking a possible swipe but suppress
+                        // the tap and the long-press menu.
+                        if (this.menuActor === actor)
+                            this.cancelMenu();
+                        actor.remove_style_pseudo_class('active');
+                        swiping = true;
+                    }
                 }
                 return Clutter.EVENT_STOP;
             case Clutter.EventType.TOUCH_END: return release(true, finger);
@@ -651,7 +675,7 @@ export default class PadKeys extends Extension {
     clearLayout() {
         this.cancelMenu();
         this.body.destroy_all_children();
-        this.wordSlots = this.spellSlots = this.editTools = null;
+        this.wordSlots = this.spellSlots = this.editTools = this.pageButtons = null;
         this.drawnLayout = this.words = this.barState = null;
         this.bar = this.spell = this.buttons = this.picker = null;
     }
@@ -757,6 +781,15 @@ export default class PadKeys extends Extension {
     buildBar() {
         const spacer = new St.Widget({x_expand: true});
         const edits = new St.BoxLayout({style_class: 'pk-group'});
+        // Keep navigation controls out of the word pool. Their size,
+        // style and actions stay constant as the candidate count changes.
+        this.pageButtons = [-1, 1].map(step => {
+            const button = this.button(step < 0 ? '‹' : '›', 'pk-tool pk-word pk-page',
+                () => this.turnPage(step), false);
+            button.accessible_name = step < 0 ? '上一页候选' : '下一页候选';
+            this.bar.add_child(button);
+            return button;
+        });
         this.bar.add_child(spacer);
         this.bar.add_child(edits);
         this.editTools = [spacer, edits];
@@ -789,37 +822,59 @@ export default class PadKeys extends Extension {
                 slots.push(button);
                 row.insert_child_at_index(button, i);
             } else {
-                if (button.label !== label)
+                if (button._pkLabel !== label)
                     button.label = label;
-                if (button.style_class !== 'pk-tool ' + style)
+                if (button._pkStyle !== style)
                     button.style_class = 'pk-tool ' + style;
-                if (button.x_expand !== expand)
+                if (button._pkExpand !== expand)
                     button.x_expand = expand;
-                if (!button.visible)
+                if (!button._pkAction)
                     button.show();
             }
+            button._pkLabel = label;
+            button._pkStyle = style;
+            button._pkExpand = expand;
             button._pkAction = action;
             button._pkChoice = choice;
         }
-        for (let i = items.length; i < slots.length && slots[i].visible; i++) {
+        for (let i = items.length; i < slots.length && slots[i]._pkAction; i++) {
             slots[i].hide();
             slots[i]._pkAction = slots[i]._pkChoice = null;
-            slots[i].label = '';
+            slots[i]._pkLabel = slots[i].label = '';
         }
+    }
+
+    turnPage(step) {
+        if (this.committing || this.privateField)
+            return;
+        const target = this.wordPage + step;
+        if (target < 0 || target * this.pageSize >= this.words?.length) {
+            if (this.words !== this.choices) {
+                this.wordPage = 0;
+                panel()?.emit('LookupTablePage' + (step < 0 ? 'Up' : 'Down'));
+            }
+            return;
+        }
+        this.cancelMenu();
+        this.wordPage = target;
+        this.barState = null;
+        this.toolbar();
     }
 
     toolbar() {
         const im = panel();
         const local = (this.code || this.choices.length) && this.chinese && this.drawnLayout === 'nine';
         const table = local ? this.choices : im?.table;
-        const words = local ? table.map(item => item.word)
-            : !this.privateField && im?.showLookupTable ? table : [];
         if (this.words !== table) {
             this.words = table;
             this.wordPage = 0;
+            this.barState = null;
         }
-        const state = JSON.stringify([this.width, this.mode, words, local ? null : im?.cursor, this.code,
-            this.pins, this.breaks, this.spellPage, this.single, this.segments.length, this.menuChoice?.word]);
+        // Local results are replaced atomically. No need to serialize
+        // up to 192 homophones or touch off-page buttons on each digit.
+        const words = local ? table : !this.privateField && im?.showLookupTable ? table : [];
+        const state = local ? [this.width, this.code, this.spellPage, this.wordPage, this.menuChoice?.word].join('/')
+            : JSON.stringify([this.width, this.mode, words, im?.cursor]);
         if (state === this.barState)
             return;
         this.barState = state;
@@ -839,36 +894,31 @@ export default class PadKeys extends Extension {
                 control.visible = editing;
         }
         const items = [];
-        const tool = (label, style, action, expand = false, choice = null) =>
-            items.push([label, style, action, expand, choice]);
         if (words.length) {
-            const unit = local ? Math.max(86, ...words.map(w => 24 + w.length * 20)) : 86;
+            let unit = 86;
+            if (local) {
+                for (const item of table)
+                    unit = Math.max(unit, 24 + item.word.length * 20);
+            }
             const limit = Math.max(1, Math.floor((this.width - 190) / unit));
+            this.pageSize = limit;
             const page = this.wordPage ?? 0;
             const start = page * limit < words.length ? page * limit : 0;
-            words.slice(start, start + limit).forEach((word, offset) => {
-                const i = start + offset;
-                tool(word, 'pk-word' + (i === (local ? 0 : Math.max(0, im.cursor)) ? ' pk-first' : ''), () => {
+            this.wordPage = start / limit;
+            for (let i = start; i < Math.min(start + limit, words.length); i++) {
+                const word = local ? table[i].word : words[i];
+                items.push([word, 'pk-word' + (i === (local ? 0 : Math.max(0, im.cursor)) ? ' pk-first' : ''), () => {
                     if (local)
                         this.commitChoice(i);
                     else
                         im.selectCandidate(i);
-                }, true, local ? table[i] : null);
-            });
-            for (const [title, direction] of [['‹', 'Up'], ['›', 'Down']])
-                tool(title, 'pk-word pk-page', () => {
-                    const step = direction === 'Up' ? -1 : 1;
-                    const target = Math.floor(start / limit) + step;
-                    if (target >= 0 && target * limit < words.length) {
-                        this.cancelMenu();
-                        this.wordPage = target;
-                        this.barState = null;
-                        this.toolbar();
-                    } else if (!local) {
-                        this.wordPage = 0;
-                        im.emit('LookupTablePage' + direction);
-                    }
-                });
+                }, true, local ? table[i] : null]);
+            }
+        }
+        const paging = !editing && (!local || words.length > this.pageSize);
+        for (const button of this.pageButtons) {
+            if (button.visible !== paging)
+                button.visible = paging;
         }
         this.syncTools(this.bar, this.wordSlots, items);
         if (this.spell) {
@@ -1092,9 +1142,13 @@ export default class PadKeys extends Extension {
             } catch { /* Client disappeared or lacks EditableText. */ }
             if (this.choices === choices)
                 this.committing = false;
-            if (!current())
+            if (!current()) {
+                if (this.choices === choices)
+                    this.pendingDigits = '';
                 return;
+            }
             if (!ok) {
+                this.pendingDigits = '';
                 Main.notify('平板键盘', '无法插入九键候选。请取消文本选区，或切换到 26 键输入。');
                 return;
             }
@@ -1102,7 +1156,10 @@ export default class PadKeys extends Extension {
         if (!current())
             return;
         const next = this.history.record(code, selected, suffix, this.pins.length > 0 || this.segments.length > 0);
+        const pending = this.pendingDigits;
         this.clearCode();
+        if (pending)
+            return this.digits(pending);
         this.choices = next;
         this.toolbar();
     }
@@ -1140,8 +1197,21 @@ export default class PadKeys extends Extension {
     }
 
     press(id) {
-        if (this.switching || this.committing)
+        if (this.switching)
             return;
+        // AT-SPI may take several round trips. Keep only the next
+        // composition, never replay actions against a different focus.
+        if (this.committing) {
+            if (this.chinese && this.drawnLayout === 'nine') {
+                if (/^t[2-9]$/.test(id) && this.pendingDigits.length < 32)
+                    this.pendingDigits += id[1];
+                else if (id === 'BackSpace')
+                    this.pendingDigits = this.pendingDigits.slice(0, -1);
+                else if (id === 'clear')
+                    this.pendingDigits = '';
+            }
+            return;
+        }
         if (id === 'globe') {
             this.openPicker();
             return;

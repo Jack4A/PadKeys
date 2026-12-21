@@ -150,5 +150,18 @@ for (const invalid of ['', '01', '64x', '6'.repeat(33)])
     assert.deepEqual(decoder.decode(invalid), []);
 assert.ok(decoder.data.blocks.size <= 16 && decoder.data.directories.size <= 4);
 assert.ok(decoder.cache.size <= 128);
+const absent = '9'.repeat(31);
+const savedLookup = decoder.data.block.bind(decoder.data);
+let reads = 0;
+decoder.data.block = code => { reads++; return savedLookup(code); };
+decoder.misses.clear();
+assert.equal(decoder.lookup(absent).length, 0);
+assert.equal(decoder.lookup(absent).length, 0);
+assert.equal(reads, 1);
+const cached = decoder.lookup('64');
+for (let i = 0; i < 512; i++)
+    decoder.lookup('8'.repeat(25) + i.toString(8).split('').map(n => Number(n) + 2).join(''));
+assert.strictEqual(decoder.lookup('64'), cached);
+assert.equal(decoder.misses.size, 384);
 close();
 console.log('PASS · 键盘识别、按键、万象九键、锁音、分词、简码、退格和缓存上限');
