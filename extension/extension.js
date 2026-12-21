@@ -6,7 +6,8 @@ import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
-import {Decoder, hasKeyboard} from './core.js';
+import {FocusListener} from './focus.js';
+import {Decoder, PageIndex, hasKeyboard} from './core.js';
 import {groups, layouts, names, shifted} from './layouts.js';
 
 const mods = {Ctrl: Clutter.KEY_Control_L, Ctrl_R: Clutter.KEY_Control_R, Alt: Clutter.KEY_Alt_L,
@@ -87,6 +88,18 @@ export default class PadKeys extends Extension {
             if (!this.hardware)
                 this.original.gestureActivate.call(kb);
         });
+        // Shell normally closes the keyboard on window movement. Changing
+        // the reserved height also moves windows. Ignore only the resulting
+        // position notifications, never an actual window-grabbed event.
+        const tracker = kb._focusTracker;
+        const emit = tracker.emit;
+        this.resizingUntil = 0;
+        tracker.emit = (signal, ...args) => {
+            if (signal === 'window-moved' && kb.visible &&
+                GLib.get_monotonic_time() < this.resizingUntil)
+                return;
+            return emit.call(tracker, signal, ...args);
+        };
         patch('_relayout', () => this.size());
         patch('addSuggestion', () => {});
         patch('setSuggestionsVisible', () => {});
@@ -94,6 +107,12 @@ export default class PadKeys extends Extension {
             this.original._animateShowComplete.call(kb);
             if (kb.visible)
                 this.reserve(true);
+        });
+        patch('_animateHideComplete', () => {
+            this.original._animateHideComplete.call(kb);
+            // With reduced motion the completion runs before visibility-changed.
+            if (!kb._keyboardRequested)
+                this.clearLayout();
         });
         patch('_animateHide', () => {
             this.reserve(false);
@@ -113,11 +132,13 @@ export default class PadKeys extends Extension {
         });
         kb.connectObject('visibility-changed', () => {
             this.glass(kb.visible);
-            this.mirror(kb.visible);
             if (kb.visible) {
-                this.modeUpdate();
                 this.draw();
+                this.mirror(true);
+                this.modeUpdate();
             } else {
+                this.mirror(false);
+                this.dropData();
                 this.forced = false;
                 this.reset();
             }
@@ -141,22 +162,24 @@ export default class PadKeys extends Extension {
             if (kb.visible && !Main.inputMethod.currentFocus)
                 kb.close();
         }, this);
-        Main.layoutManager.connectObject('monitors-changed', () => this.size(), this);
-        this.draw();
+        Main.layoutManager.connectObject('monitors-changed', () => {
+            this.size();
+            if (kb.visible)
+                this.toolbar();
+        }, this);
+        this.size();
         if (this.hardware)
             kb.close(true);
         else if (this.nativeFocus || global.stage.key_focus instanceof Clutter.Text)
             this.show();
         if (kb.visible) {
+            if (!this.bar) this.draw();
             this.reserve(true);
             this.glass(true);
             this.mirror(true);
         }
-        this.watch = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => {
-            this.tick();
-            return GLib.SOURCE_CONTINUE;
-        });
-        this.loadData();
+        this.watchDevices();
+        this.watchPanel();
         this.watchFocus();
     }
 
@@ -175,37 +198,96 @@ export default class PadKeys extends Extension {
         }
     }
 
-    // Some GTK, Qt and XWayland applications talk to Fcitx directly. Query
-    // accessibility roles off the Shell thread, never the text of a field.
     watchFocus() {
+        const native = () => {
+            const focus = Main.inputMethod.currentFocus;
+            if (focus === this.nativeFocus)
+                return;
+            this.nativeFocus = focus;
+            this.reset();
+            if (focus && !this.hardware)
+                this.show();
+        };
+        Main.inputMethod.connectObject('surrounding-text-set', native,
+            'cursor-location-changed', native, 'input-panel-state', native, this);
+        this.listener = new FocusListener(state => {
+            if (!this.active || Main.inputMethod.currentFocus ||
+                global.stage.key_focus instanceof Clutter.Text)
+                return;
+            this.external = state !== 'off';
+            this.secret = state === 'private';
+            if (!this.external) {
+                if (!this.forced)
+                    this.kb.close();
+            } else if (global.display.focus_window && !this.hardware) {
+                this.reset();
+                this.show();
+            }
+        });
+    }
+
+    watchDevices() {
+        // A keyd grab may hide physical devices from Clutter. Listen for
+        // Linux event nodes themselves, then coalesce a dock's device burst.
+        const changed = () => this.scheduleScan();
         try {
-            const proc = Gio.Subprocess.new(['/usr/bin/python3',
-                this.dir.get_child('focus.py').get_path()], Gio.SubprocessFlags.STDOUT_PIPE);
-            this.helper = proc;
-            const input = new Gio.DataInputStream({base_stream: proc.get_stdout_pipe()});
-            const readNext = () => input.read_line_async(GLib.PRIORITY_DEFAULT, null, (obj, res) => {
-                const [state] = obj.read_line_finish_utf8(res);
-                if (!state || this.helper !== proc)
-                    return;
-                readNext();
-                if (Main.inputMethod.currentFocus || global.stage.key_focus instanceof Clutter.Text)
-                    return;
-                this.external = state !== 'off';
-                this.secret = state === 'private';
-                if (!this.external) {
-                    if (!this.forced)
-                        this.kb.close();
-                    return;
-                }
-                if (global.display.focus_window && !this.hardware) {
-                    this.reset();
-                    this.show();
-                }
-            });
-            readNext();
-        } catch (e) {
-            console.warn('PadKeys: 无法获取辅助功能焦点', e);
+            this.monitor = Gio.File.new_for_path('/dev/input')
+                .monitor_directory(Gio.FileMonitorFlags.NONE, null);
+            this.monitor.connectObject('changed', (_monitor, file, _other, event) => {
+                if (/^event[0-9]+$/.test(file.get_basename()) &&
+                    [Gio.FileMonitorEvent.CREATED, Gio.FileMonitorEvent.DELETED].includes(event))
+                    changed();
+            }, this);
+        } catch {
+            this.seat = global.stage.context.get_backend().get_default_seat();
+            this.seat.connectObject('device-added', changed, 'device-removed', changed, this);
         }
+        this.scheduleScan();
+    }
+
+    scheduleScan() {
+        this.scanTimer = cancel(this.scanTimer);
+        this.scanTimer = later(160, () => {
+            this.scanTimer = 0;
+            const hw = this.detect();
+            if (hw === this.hardware)
+                return;
+            this.hardware = hw;
+            this.forced = false;
+            if (hw)
+                this.dismiss();
+            else if (this.external || Main.inputMethod.currentFocus ||
+                global.stage.key_focus instanceof Clutter.Text)
+                this.show();
+        });
+    }
+
+    watchPanel() {
+        // Recheck the mode on actual input-method changes, not on a clock.
+        this.panelSignal = Gio.DBus.session.signal_subscribe('org.kde.kimpanel.inputmethod',
+            'org.kde.kimpanel.inputmethod', null, '/kimpanel', null, Gio.DBusSignalFlags.NONE,
+            (_bus, _sender, _path, _iface, name) => {
+                if (!this.kb.visible || this.panelIdle ||
+                    !['Enable', 'UpdateProperty', 'RegisterProperties'].includes(name))
+                    return;
+                this.panelIdle = GLib.idle_add_once(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                    this.panelIdle = 0;
+                    if (this.kb.visible) {
+                        this.mirror(true);
+                        this.modeUpdate();
+                    }
+                });
+            });
+    }
+
+    refreshToolbar() {
+        if (this.toolbarIdle || !this.kb.visible)
+            return;
+        this.toolbarIdle = GLib.idle_add_once(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this.toolbarIdle = 0;
+            if (this.kb.visible && this.bar)
+                this.toolbar();
+        });
     }
 
     // Mirror Kimpanel candidates in the keyboard. Restore the system popup
@@ -218,18 +300,24 @@ export default class PadKeys extends Extension {
         this.lastPanel = next;
         if (old) {
             delete old.show;
+            delete old.hide;
             if (old.panel && old.visible)
                 old.show();
         }
         if (next) {
             const show = next.show;
+            const hide = next.hide;
+            next.hide = () => {
+                hide.call(next);
+                this.refreshToolbar();
+            };
             next.show = () => {
                 const im = next.kimpanel;
                 if (im?.showLookupTable && !im.showAux && !im.showPreedit && !this.privateField)
                     next.hide();
                 else
                     show.call(next);
-                this.toolbar();
+                this.refreshToolbar();
             };
             if (next.visible)
                 next.show();
@@ -237,16 +325,22 @@ export default class PadKeys extends Extension {
     }
 
     loadData() {
-        const file = this.dir.get_child('t9.idx');
-        file.load_contents_async(null, (obj, res) => {
-            try {
-                const [, bytes] = obj.load_contents_finish(res);
-                if (this.active)
-                    this.decoder = new Decoder(new TextDecoder().decode(bytes));
-            } catch (err) {
-                console.error('PadKeys: 无法加载九键词库', err);
-            }
-        });
+        if (this.decoder)
+            return;
+        const pages = JSON.parse(read(this.dir.get_child('t9.pages').get_path()));
+        const stream = this.dir.get_child('t9.idx').read(null);
+        this.indexStream = stream;
+        const text = new TextDecoder();
+        this.decoder = new Decoder(new PageIndex(pages, (offset, length) => {
+            stream.seek(offset, GLib.SeekType.SET, null);
+            return text.decode(stream.read_bytes(length, null).get_data());
+        }));
+    }
+
+    dropData() {
+        this.decoder = null;
+        this.indexStream?.close(null);
+        this.indexStream = null;
     }
 
     detect() {
@@ -255,35 +349,6 @@ export default class PadKeys extends Extension {
         } catch {
             return this.hardware ?? false;
         }
-    }
-
-    tick() {
-        const now = GLib.get_monotonic_time();
-        if (!this.nextScan || now >= this.nextScan) {
-            this.nextScan = now + 900000;
-            const hw = this.detect();
-            if (hw !== this.hardware) {
-                this.hardware = hw;
-                this.forced = false;
-                if (hw)
-                    this.dismiss();
-                else if (this.external || Main.inputMethod.currentFocus || global.stage.key_focus instanceof Clutter.Text)
-                    this.show();
-            }
-            if (this.kb.visible) {
-                this.mirror(true);
-                this.modeUpdate();
-            }
-        }
-        const focus = Main.inputMethod.currentFocus;
-        if (focus !== this.nativeFocus) {
-            this.nativeFocus = focus;
-            this.reset();
-            if (focus && !this.hardware)
-                this.show();
-        }
-        if (this.kb.visible)
-            this.toolbar();
     }
 
     show() {
@@ -302,6 +367,8 @@ export default class PadKeys extends Extension {
         Main.layoutManager.untrackChrome(this.kb);
         Main.layoutManager.trackChrome(this.kb, {affectsStruts: on});
         this.reserved = on;
+        if (on)
+            this.resizingUntil = GLib.get_monotonic_time() + 450000;
     }
 
     size() {
@@ -315,6 +382,8 @@ export default class PadKeys extends Extension {
         const ratio = (w > h ? .385 : .295) + (full ? .075 : 0);
         const height = Math.round(Math.min(h * .51,
             Math.max(full ? 342 : 280, Math.min(h * ratio, full ? 540 : 456))) * scale);
+        if (this.kb.visible && this.kb.height !== height)
+            this.resizingUntil = GLib.get_monotonic_time() + 450000;
         this.kb.set_size(m.width, height);
         if (this.kb.visible && this.kb._keyboardHeightNotifyId)
             this.kb.translation_y = -height;
@@ -507,16 +576,28 @@ export default class PadKeys extends Extension {
         return button;
     }
 
+    clearLayout() {
+        this.body.destroy_all_children();
+        this.drawnLayout = this.words = this.barState = null;
+        this.bar = this.spell = this.buttons = this.switches = null;
+    }
+
     draw() {
         this.releaseAll();
         this.stopRepeat();
-        this.body.destroy_all_children();
-        this.barState = null;
-        this.bar = new St.BoxLayout({style_class: 'pk-bar', y_expand: false});
-        this.body.add_child(this.bar);
-        this.spell = null;
         const layout = this.page ?? (this.numeric ? 'symbols' :
             this.privateField && this.layout === 'nine' ? 'abc' : this.layout);
+        if (layout !== 'nine')
+            this.dropData();
+        if (layout === this.drawnLayout) {
+            this.labels();
+            this.toolbar();
+            return;
+        }
+        this.clearLayout();
+        this.drawnLayout = layout;
+        this.bar = new St.BoxLayout({style_class: 'pk-bar', y_expand: false});
+        this.body.add_child(this.bar);
         if (layout === 'nine') {
             this.spell = new St.BoxLayout({style_class: 'pk-bar pk-spell', y_expand: false});
             this.body.add_child(this.spell);
@@ -757,11 +838,19 @@ export default class PadKeys extends Extension {
     }
 
     digits(code) {
-        if (!this.decoder || code.length > 32)
+        if (code.length > 32)
             return;
+        try {
+            this.loadData();
+            this.spellings = this.decoder.decode(code);
+        } catch (err) {
+            this.dropData();
+            console.warn('PadKeys: 无法读取九键索引', err);
+            Main.notify('平板键盘', '九键索引不可用，请重新运行安装程序。');
+            return;
+        }
         this.code = code;
         this.spellPage = 0;
-        this.spellings = this.decoder.decode(code);
         this.choose(0);
     }
 
@@ -841,15 +930,26 @@ export default class PadKeys extends Extension {
     disable() {
         this.active = false;
         this.releaseAll();
-        this.helper?.force_exit();
-        this.helper = null;
+        this.listener?.destroy();
+        this.listener = null;
+        this.monitor?.disconnectObject(this);
+        this.monitor?.cancel();
+        this.seat?.disconnectObject(this);
+        this.monitor = this.seat = null;
+        Main.inputMethod.disconnectObject(this);
+        if (this.panelSignal)
+            Gio.DBus.session.signal_unsubscribe(this.panelSignal);
+        this.panelSignal = 0;
+        this.scanTimer = cancel(this.scanTimer);
+        this.panelIdle = cancel(this.panelIdle);
+        this.toolbarIdle = cancel(this.toolbarIdle);
+        this.dropData();
         this.ticket = (this.ticket ?? 0) + 1;
-        this.watch = cancel(this.watch);
         this.stopRepeat();
         this.mirror(false);
         this.englishTimer = cancel(this.englishTimer);
         this.indicator?.destroy();
-        this.bar = this.spell = this.buttons = this.switches = null;
+        this.clearLayout();
         this.indicator = this.words = this.nativeFocus = null;
         global.display.disconnectObject(this);
         Main.layoutManager.disconnectObject(this);
@@ -857,7 +957,10 @@ export default class PadKeys extends Extension {
         this.appearance?.disconnectObject(this);
         const kb = this.kb;
         if (kb) {
-            kb._focusTracker?.disconnectObject(this);
+            if (kb._focusTracker) {
+                delete kb._focusTracker.emit;
+                kb._focusTracker.disconnectObject(this);
+            }
             kb.disconnectObject(this);
             this.reserve(false);
             for (const key of Object.keys(this.original ?? {}))

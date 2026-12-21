@@ -1,8 +1,9 @@
 
 
 async function runTest(ext) {
-    ext.detect = () => false;
-    ext.nextScan = 0;
+    const dock = Gio.File.new_for_path(GLib.get_home_dir() + '/input/event99');
+    ext.detect = () => dock.query_exists(null);
+    ext.scheduleScan();
     const sleep = ms => new Promise(resolve => later(ms, resolve));
     const log = (...args) => console.log('PKTEST', ...args);
     const capture = async name => {
@@ -41,16 +42,20 @@ async function runTest(ext) {
     log('initial', ext.external, ext.kb.visible, ext.hardware, ext.mode, !!Main.inputMethod.currentFocus, !!ext.decoder, global.display.focus_window?.title, !!Main.inputMethod._context);
     if (!ext.kb.visible) throw new Error('keyboard did not open automatically');
     await sleep(400);
+    log('glass', !!ext.blur || ext.kb.has_style_class_name('bms-keyboard-surface'));
+    log('lazy', !ext.decoder && !ext.indexStream);
     await tap('nihao');
     await capture('abc');
     await tap(['space']);
     await poke(ext.switches.get_child_at_index(1));
     await tap(['t9','t4','t6','t6','t4','t4','t8','t6']);
+    log('paged', !!ext.indexStream && ext.decoder.data.blocks.size <= 32);
     await capture('nine');
     await poke(ext.bar.get_child_at_index(1));
     await sleep(360);
     await poke(ext.switches.get_child_at_index(2));
     await tap(['lang','Shift','a','b','c','BackSpace']);
+    log('unloaded', !ext.decoder && !ext.indexStream);
     await capture('full');
     await tap(['Ctrl','a','x']);
     down(ext.buttons.get('Ctrl_R'));
@@ -70,19 +75,18 @@ async function runTest(ext) {
     await tap(['y']);
     down(ext.buttons.get('Ctrl_R'));
     await sleep(400);
-    ext.detect = () => true;
-    ext.nextScan = 0;
+    dock.create(Gio.FileCreateFlags.NONE, null).close(null);
     await sleep(450);
     log('plugged', ext.kb.visible);
     log('cleared', ext.keyCounts.size === 0 && ext.held.size === 0);
     up();
-    ext.detect = () => false;
-    ext.nextScan = 0;
+    dock.delete(null);
     await sleep(450);
     log('removed', ext.kb.visible);
     await poke(ext.bar.get_last_child());
     await sleep(350);
     log('manual-hide', ext.kb.visible);
+    log('hidden-free', !ext.blur && !ext.decoder && !ext.indexStream && !ext.buttons);
     await poke(ext.indicator);
     await sleep(350);
     log('manual-show', ext.kb.visible);

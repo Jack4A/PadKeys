@@ -2,6 +2,7 @@ __pycache__/
 *.py[cod]
 *.log
 t9.idx
+t9.pages
 .env
 .aws/
 .codex/

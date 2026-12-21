@@ -13,7 +13,7 @@ from build import compile_index
 source = Path(__file__).resolve().parent / "extension"
 uuid = json.loads((source / "metadata.json").read_text())["uuid"]
 target = Path(GLib.get_user_data_dir()) / "gnome-shell" / "extensions" / uuid
-files = ["core.js", "extension.js", "layouts.js", "stylesheet.css", "focus.py", "metadata.json"]
+files = ["core.js", "extension.js", "layouts.js", "stylesheet.css", "focus.js", "metadata.json"]
 settings = Gio.Settings.new("org.gnome.shell")
 
 
@@ -41,17 +41,19 @@ def install():
         if not target.exists():
             staging.rename(target)
         else:
-            for file in files + ["t9.idx"]:
+            for file in files + ["t9.idx", "t9.pages"]:
                 (staging / file).replace(target / file)
+    # Retire only PadKeys' former standalone focus listener.
+    (target / "focus.py").unlink(missing_ok=True)
     enable(True)
     print("已安装到", target)
-    print("请保存工作，注销后重新登录 GNOME，首次加载扩展。")
+    print("请保存工作，注销后重新登录 GNOME 加载新版扩展。")
 
 
 def uninstall():
     enable(False)
     if target.is_dir() and not target.is_symlink():
-        for file in files + ["t9.idx"]:
+        for file in files + ["t9.idx", "t9.pages", "focus.py"]:
             (target / file).unlink(missing_ok=True)
         if not any(target.iterdir()):
             target.rmdir()

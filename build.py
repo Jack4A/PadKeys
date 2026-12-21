@@ -2,6 +2,7 @@
 """Compile the locally installed WowType dictionary to a sorted ASCII index."""
 from collections import defaultdict
 from pathlib import Path
+import json
 import math
 import re
 import sys
@@ -33,13 +34,22 @@ def compile_index(source, dest):
         # usually preferable to the same sequence of independent characters.
         cost = max(1, round(10 * math.log(200_000_000 / max(1, freq))))
         rows[digits].append((cost, py))
-    with dest.open("w", encoding="ascii") as out:
+    # Bound reads on the Shell thread to one small block per cache miss.
+    # Keep the sorted index byte-compatible with version 2.
+    pages = []
+    with dest.open("wb") as out:
         for digits in sorted(rows):
             values = sorted(rows[digits])
             # Always retain every single syllable, even when it is rare.
             payload = [f"{cost}:{py}" for i, (cost, py) in enumerate(values)
                        if i < 12 or " " not in py]
-            out.write(digits + "\t" + ",".join(payload) + "\n")
+            line = (digits + "\t" + ",".join(payload) + "\n").encode("ascii")
+            if not pages or pages[-1][2] + len(line) > 8192:
+                pages.append([digits, out.tell(), 0])
+            pages[-1][2] += len(line)
+            out.write(line)
+    dest.with_suffix(".pages").write_text(
+        json.dumps(pages, separators=(",", ":")), encoding="ascii")
     print(f"已生成 {len(rows):,} 组九键编码")
 
 

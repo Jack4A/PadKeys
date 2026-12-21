@@ -19,12 +19,47 @@ export function encode(word) {
     return Array.from(word.replaceAll(' ', ''), c => digits[c.charCodeAt(0) - 97]).join('');
 }
 
-// Binary search the original string. No dictionary objects are allocated
-// until an actual keystroke needs them.
+// The directory stores the first key, byte offset and length of each
+// sorted block. Never materialize the full dictionary on the JS heap.
+export class PageIndex {
+    constructor(pages, readBlock) {
+        this.pages = pages;
+        this.readBlock = readBlock;
+        this.blocks = new Map();
+    }
+
+    block(code) {
+        let lo = 0;
+        let hi = this.pages.length;
+        while (lo + 1 < hi) {
+            const mid = (lo + hi) >>> 1;
+            if (this.pages[mid][0] <= code)
+                lo = mid;
+            else
+                hi = mid;
+        }
+        let text = this.blocks.get(lo);
+        if (text === undefined) {
+            const [, offset, length] = this.pages[lo];
+            text = this.readBlock(offset, length);
+            if (text.length !== length || !text.endsWith('\n'))
+                throw new Error('Incomplete PadKeys index block');
+            if (this.blocks.size >= 32)
+                this.blocks.delete(this.blocks.keys().next().value);
+        } else {
+            this.blocks.delete(lo);
+        }
+        this.blocks.set(lo, text);
+        return text;
+    }
+}
+
 export class Decoder {
     constructor(data) {
         this.data = data;
         this.cache = new Map();
+        this.prefix = '';
+        this.best = [[{cost: 0, py: ''}]];
         this.prefixes = new Map();
         for (let i = 0; i < digits.length; i++) {
             const d = digits[i];
@@ -49,15 +84,16 @@ export class Decoder {
         if (this.cache.has(code))
             return this.cache.get(code);
         let lo = 0;
-        let hi = this.data.length;
+        const data = typeof this.data === 'string' ? this.data : this.data.block(code);
+        let hi = data.length;
         let result = [];
         while (lo < hi) {
             const mid = (lo + hi) >>> 1;
-            const start = this.data.lastIndexOf('\n', mid - 1) + 1;
-            const tab = this.data.indexOf('\t', start);
-            const key = this.data.slice(start, tab);
+            const start = data.lastIndexOf('\n', mid - 1) + 1;
+            const tab = data.indexOf('\t', start);
+            const key = data.slice(start, tab);
             if (key === code) {
-                result = this.data.slice(tab + 1, this.data.indexOf('\n', tab))
+                result = data.slice(tab + 1, data.indexOf('\n', tab))
                     .split(',').map(item => {
                         const [cost, py] = item.split(':');
                         return {cost: Number(cost), py};
@@ -65,21 +101,31 @@ export class Decoder {
                 break;
             }
             if (key < code)
-                lo = this.data.indexOf('\n', tab) + 1;
+                lo = data.indexOf('\n', tab) + 1;
             else
                 hi = start;
         }
-        if (this.cache.size > 1500)
-            this.cache.clear();
+        if (this.cache.size >= 512)
+            this.cache.delete(this.cache.keys().next().value);
         this.cache.set(code, result);
         return result;
     }
 
     decode(code) {
-        if (!code)
+        if (!code) {
+            this.prefix = '';
+            this.best.length = 1;
             return [];
-        const best = [[{cost: 0, py: ''}]];
-        for (let end = 1; end <= code.length; end++) {
+        }
+        // Only the last position accepts unfinished syllables. Save the
+        // best five paths at interior positions across taps and backspaces.
+        let common = 0;
+        while (common < code.length - 1 && this.prefix[common] === code[common])
+            common++;
+        const best = this.best;
+        best.length = common + 1;
+        this.prefix = code.slice(0, common);
+        for (let end = common + 1; end <= code.length; end++) {
             const options = new Map();
             for (let i = Math.max(0, end - 26); i < end; i++) {
                 const part = code.slice(i, end);
@@ -88,7 +134,7 @@ export class Decoder {
                     for (const [k, py] of (this.prefixes.get(part) ?? []).entries())
                         words.push({cost: (end === code.length ? 112 : 240) + k, py});
                 }
-                for (const prev of best[i].slice(0, 5)) {
+                for (const prev of best[i]) {
                     for (const word of words) {
                         const py = (prev.py + ' ' + word.py).trim();
                         const cost = prev.cost + word.cost;
@@ -97,9 +143,12 @@ export class Decoder {
                     }
                 }
             }
-            best.push([...options].map(([py, cost]) => ({py, cost}))
-                .sort((a, b) => a.cost - b.cost).slice(0, 24));
+            const ranked = [...options].map(([py, cost]) => ({py, cost}))
+                .sort((a, b) => a.cost - b.cost);
+            if (end === code.length)
+                return ranked.slice(0, 24).map(item => item.py);
+            best.push(ranked.slice(0, 5));
+            this.prefix = code.slice(0, end);
         }
-        return best.at(-1).map(item => item.py);
     }
 }

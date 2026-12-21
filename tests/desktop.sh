@@ -26,12 +26,23 @@ Layout=
 0=Default
 PROFILE
 cp extension/* "$dest/"
-if [[ -n "${1:-}" ]]; then cp "$1" "$dest/t9.idx"; else python3 build.py "$dest/t9.idx"; fi
-sed -i '/this.loadData();/a\        runTest(this).catch(console.error);' "$dest/extension.js"
-cat tests/runner.js >> "$dest/extension.js"
+if [[ -n "${1:-}" ]]; then
+    cp "$1" "$dest/t9.idx"
+    cp "${1%.*}.pages" "$dest/t9.pages"
+else
+    python3 build.py "$dest/t9.idx"
+fi
+sed -i '/this.watchFocus();/a\        runTest(this).catch(console.error);' "$dest/extension.js"
+if [[ ${IDLE:-0} == 1 ]]; then
+    cat tests/idle.js >> "$dest/extension.js"
+else
+    mkdir "$HOME/input"
+    sed -i "s|'/dev/input'|GLib.get_home_dir() + '/input'|" "$dest/extension.js"
+    cat tests/runner.js >> "$dest/extension.js"
+fi
 gsettings set org.gnome.shell enabled-extensions "['kimpanel@kde.org','padkeys@local.jack']"
 gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us')]"
-gsettings set org.gnome.desktop.interface enable-animations false
+gsettings set org.gnome.desktop.interface enable-animations "${ANIMATIONS:-false}"
 gsettings set org.gnome.desktop.interface color-scheme "${SCHEME:-default}"
 gsettings set org.gnome.desktop.background picture-uri "file:///usr/share/backgrounds/warty-final-ubuntu.png"
 gsettings set org.gnome.desktop.session idle-delay 0
@@ -41,16 +52,22 @@ sleep 0.6
 export IBUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"
 gnome-shell --wayland --no-x11 --headless --virtual-monitor "${SIZE:-1280x850}" --wayland-display wayland-0 > "$HOME/shell.log" 2>&1 &
 shell=$!
-sleep 2
-WAYLAND_DISPLAY=wayland-0 GDK_BACKEND=wayland GTK_IM_MODULE=${MODULE:-wayland} python3 tests/entry.py > "$HOME/client.log" 2>&1 &
-client=$!
+if [[ ${IDLE:-0} != 1 ]]; then
+    sleep 2
+    WAYLAND_DISPLAY=wayland-0 GDK_BACKEND=wayland GTK_IM_MODULE=${MODULE:-wayland} python3 tests/entry.py > "$HOME/client.log" 2>&1 &
+    client=$!
+fi
 for i in {1..48}; do
   if test -f "$HOME/done"; then break; fi
   sleep 0.5
 done
-kill "$client" "$shell" 2>/dev/null || true
+kill ${client:+"$client"} "$shell" 2>/dev/null || true
 ' > "$HOME/bus.log" 2>&1
 grep -E 'PKTEST|JS ERROR|padkeys@local.jack' "$HOME/shell.log" | head -35
+if [[ ${IDLE:-0} == 1 ]]; then
+    grep -q 'PKTEST idle' "$HOME/shell.log" && test -f "$HOME/done"
+    exit $?
+fi
 grep -E '^(ENTRY|CTRL)' "$HOME/client.log"
 test -f "$HOME/done"
 grep -q '^ENTRY 你好中国Ab$' "$HOME/client.log"
@@ -66,7 +83,7 @@ awk '
     /^CTRL Control_L down 37 / { left = 1 }
     END { if (!held || !left) exit 1 }
 ' "$HOME/client.log"
-for status in 'focus-release true' 'right-held true' 'right-released true' 'left-held true' 'cleared true' 'plugged false' 'removed true' 'manual-hide false' 'manual-show true'; do
+for status in 'glass true' 'lazy true' 'paged true' 'unloaded true' 'hidden-free true' 'focus-release true' 'right-held true' 'right-released true' 'left-held true' 'cleared true' 'plugged false' 'removed true' 'manual-hide false' 'manual-show true'; do
     grep -q "PKTEST $status" "$HOME/shell.log"
 done
 echo "PASS · 触摸、上屏、热插拔、显示与隐藏"

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {Decoder, encode, hasKeyboard} from '../extension/core.js';
+import {Decoder, PageIndex, encode, hasKeyboard} from '../extension/core.js';
 import {layouts, shifted} from '../extension/layouts.js';
 
 const pad = `N: Name="OnePlus Pad 2 Pro Keyboard"
@@ -46,3 +46,29 @@ for (const sample of ['64426', '94664486', '22222222', '99999999', '248247247884
 }
 assert.deepEqual(decoder.decode(''), []);
 console.log('PASS · 键盘识别、键位、拼音解码及重码选择');
+
+const pages = JSON.parse(fs.readFileSync(process.argv[2].replace(/\.idx$/, '.pages'), 'ascii'));
+const directory = new PageIndex(pages, (offset, length) => data.slice(offset, offset + length));
+const paged = new Decoder(directory);
+let next = 0;
+for (const [key, offset, length] of pages) {
+    assert.equal(offset, next);
+    assert.ok(length <= 8192);
+    assert.ok(data.startsWith(key + '\t', offset));
+    assert.deepEqual(paged.lookup(key), decoder.lookup(key));
+    next += length;
+}
+assert.equal(next, data.length);
+assert.ok(directory.blocks.size <= 32);
+assert.ok(paged.cache.size <= 512);
+for (const code of ['64426', '94664486', '24824724788426424646', '64427', '644', '64426']) {
+    for (let i = 1; i <= code.length; i++) {
+        const partial = code.slice(0, i);
+        assert.deepEqual(paged.decode(partial), new Decoder(data).decode(partial));
+    }
+    for (let i = code.length - 1; i >= 0; i--) {
+        const partial = code.slice(0, i);
+        assert.deepEqual(paged.decode(partial), new Decoder(data).decode(partial));
+    }
+}
+console.log('PASS · 分页边界、缓存上限和连续输入退格');
