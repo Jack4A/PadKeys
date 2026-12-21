@@ -69,24 +69,48 @@ export class PageIndex {
 }
 
 const empty = Object.freeze([]);
+const interiorLimit = 6;
 
 // Each dictionary item extends a sorted list of prefixes. Merge just
-// enough heads to fill the beam. Equal costs keep dictionary insertion
-// order, including across homophones and duplicate phrases.
+// enough heads to fill the beam. The heap uses insertion order as a
+// tie-breaker, including across homophones and duplicate phrases.
+function earlier(a, b) {
+    return a.cost < b.cost || (a.cost === b.cost && a.order < b.order);
+}
+
+function sink(groups, i) {
+    const group = groups[i];
+    while (i * 2 + 1 < groups.length) {
+        let child = i * 2 + 1;
+        if (child + 1 < groups.length && earlier(groups[child + 1], groups[child]))
+            child++;
+        if (!earlier(groups[child], group))
+            break;
+        groups[i] = groups[child];
+        i = child;
+    }
+    groups[i] = group;
+}
+
 function ranked(groups, limit) {
+    // Each digit offset is consumed exactly once. Heapify in place.
+    for (let i = (groups.length >> 1) - 1; i >= 0; i--)
+        sink(groups, i);
     const seen = new Set();
     const result = [];
-    while (result.length < limit) {
-        let best = null;
-        for (const group of groups) {
-            if (group.cost !== Infinity && (!best || group.cost < best.cost))
-                best = group;
-        }
-        if (!best)
-            break;
+    while (groups.length && result.length < limit) {
+        const best = groups[0];
         const {heads, item, cost, penalty} = best;
         const head = heads[best.pos++];
-        best.cost = best.pos < heads.length ? heads[best.pos].cost + item.cost + penalty : Infinity;
+        if (best.pos < heads.length)
+            best.cost = heads[best.pos].cost + item.cost + penalty;
+        else {
+            const tail = groups.pop();
+            if (groups.length)
+                groups[0] = tail;
+        }
+        if (groups.length)
+            sink(groups, 0);
         const word = head.word + item.word;
         if (seen.has(word))
             continue;
@@ -104,6 +128,7 @@ export class Decoder {
     constructor(data) {
         this.data = data;
         this.cache = new Map();
+        this.cachedItems = 0;
         // Invalid digit spans recur while a phrase grows. Keep them
         // separately so they never evict parsed words or index blocks.
         this.misses = new Map();
@@ -116,10 +141,12 @@ export class Decoder {
         }
     }
 
-    lookup(code) {
+    // Unfiltered interior spans consume at most six entries. Never serve
+    // that partial row to a full lookup, pinned reading or separator.
+    lookup(code, interior = false) {
         const cached = this.cache.get(code);
-        if (cached)
-            return cached;
+        if (cached && (interior || !cached.partial))
+            return cached.items;
         if (this.misses.has(code))
             return empty;
         const block = this.data.block(code);
@@ -127,17 +154,39 @@ export class Decoder {
         const first = block.startsWith(key);
         const pos = first ? 0 : block.indexOf('\n' + key) + 1;
         const items = [];
+        let partial = false;
         if (first || pos) {
             const end = block.indexOf('\n', pos);
-            for (const entry of block.slice(pos + key.length, end).split(',')) {
-                const [cost, py, word] = entry.split(':');
-                items.push({cost: Number(cost), py, word, learnable: !code.endsWith('1')});
+            const learnable = !code.endsWith('1');
+            const limit = interior ? interiorLimit + 1 : undefined;
+            for (const entry of block.slice(pos + key.length, end).split(',', limit)) {
+                if (interior && items.length === interiorLimit) {
+                    partial = true;
+                    break;
+                }
+                const a = entry.indexOf(':');
+                const b = entry.indexOf(':', a + 1);
+                items.push({cost: Number(entry.slice(0, a)), py: entry.slice(a + 1, b),
+                    word: entry.slice(b + 1), learnable});
             }
         }
         if (!items.length)
             remember(this.misses, code, true, 384);
-        else if (items.length <= 48)
-            remember(this.cache, code, items, 128);
+        else if (items.length <= 96) {
+            if (cached) {
+                this.cachedItems -= cached.items.length;
+                this.cache.delete(code);
+            }
+            // Common predictions can have up to 96 readings. Charge by
+            // item count too so a large row never increases the budget.
+            while (this.cache.size >= 128 || this.cachedItems + items.length > 1792) {
+                const oldest = this.cache.keys().next().value;
+                this.cachedItems -= this.cache.get(oldest).items.length;
+                this.cache.delete(oldest);
+            }
+            this.cache.set(code, {items, partial});
+            this.cachedItems += items.length;
+        }
         return items;
     }
 
@@ -188,7 +237,8 @@ export class Decoder {
         const paths = Array.from({length: n + 1}, () => []);
         const root = [{word: '', py: '', cost: 0}];
         const extend = (end, heads, item, penalty, shortcut = false) => {
-            paths[end].push({heads, item, penalty, shortcut, pos: 0, cost: heads[0].cost + item.cost + penalty});
+            paths[end].push({heads, item, penalty, shortcut, order: paths[end].length,
+                pos: 0, cost: heads[0].cost + item.cost + penalty});
         };
         const constrained = fixed || breaks.length;
         const matches = (py, start) => {
@@ -209,7 +259,7 @@ export class Decoder {
                     if (constrained && !penalty && !matches(item.py, i))
                         continue;
                     extend(end, heads, item, penalty);
-                    if (++used >= (i === 0 && end === n ? 48 : 6))
+                    if (++used >= (i === 0 && end === n ? 48 : interiorLimit))
                         break;
                 }
             };
@@ -220,14 +270,14 @@ export class Decoder {
                 for (const edge of edges[start])
                     ends.add(edge.end);
                 if (start !== i)
-                    append(start, this.lookup(code.slice(i, start)));
+                    append(start, this.lookup(code.slice(i, start), !constrained && (i > 0 || start < n)));
             }
             if (i < fixed)
                 continue;
             if (!complete && !breaks.some(b => b > i && b <= n) && n - i < 7)
-                append(n, this.lookup(code.slice(i) + '1'), 60);
+                append(n, this.lookup(code.slice(i) + '1', i > 0), 60);
             if (!complete && i + 1 < n && !edges[i].length)
-                append(i + 1, this.lookup(code[i] + '0').slice(0, 2), 180);
+                append(i + 1, this.lookup(code[i] + '0', true).slice(0, 2), 180);
         }
         if (!constrained) {
             for (const item of this.lookup(code + '0'))

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {LearningPage, canLearn} from '../extension/learning.js';
 import {open} from './open.mjs';
-import {encode, hasKeyboard} from '../extension/core.js';
+import {Decoder, encode, hasKeyboard} from '../extension/core.js';
 import {layouts, nineGeometry, shifted, sidePages} from '../extension/layouts.js';
 
 assert.equal(nineGeometry(940, 1310), null);
@@ -46,6 +46,29 @@ assert.equal(bottom[0], 'Ctrl');
 assert.equal(bottom[bottom.indexOf('space') + 1], 'Ctrl_R');
 assert.equal(shifted['1'], '!');
 assert.equal(shifted['/'], '?');
+
+// Equal-cost phrase paths keep insertion order, even after the first
+// head of a group has been consumed and when two paths spell the same word.
+const tied = new Decoder({syllables: ['a'], block: () =>
+    '2\t1:a:甲,1:a:乙\n22\t2:a a:甲乙,2:a a:丙丁\n'});
+assert.deepEqual(tied.query('22').choices.map(c => c.word),
+    ['甲乙', '丙丁', '甲甲', '乙甲', '乙乙']);
+
+// A partial row must expand on demand, including a pinned reading well
+// outside the first six. Check accounting across upgrades and evictions.
+const many = Array.from({length: 96}, (_, i) =>
+    i === 95 ? '96:ni a:你啊' : i + ':mi a:' + String.fromCodePoint(0x4e00 + i)).join(',');
+const rows = new Decoder({syllables: ['ni', 'mi', 'a'], block: key => key + '\t' + many + '\n'});
+assert.equal(rows.lookup('642', true).length, 6);
+assert.equal(rows.query('642', ['ni']).choices[0].word, '你啊');
+assert.equal(rows.lookup('642').length, 96);
+for (let i = 0; i < 140; i++) {
+    const key = String(i + 1000);
+    rows.lookup(key, true);
+    rows.lookup(key);
+    assert.ok(rows.cache.size <= 128 && rows.cachedItems <= 1792);
+    assert.equal(rows.cachedItems, [...rows.cache.values()].reduce((n, row) => n + row.items.length, 0));
+}
 const {decoder, close} = open(process.argv[2]);
 const query = (py, pins, breaks) => decoder.query(encode(py), pins, breaks);
 for (const [py, word] of [

@@ -21,6 +21,14 @@ async function runTest(ext) {
     }
     const samples = [];
     const handlers = [];
+    const queries = [];
+    const query = ext.decoder.query.bind(ext.decoder);
+    ext.decoder.query = (...args) => {
+        const at = GLib.get_monotonic_time();
+        const result = query(...args);
+        queries.push((GLib.get_monotonic_time() - at) / 1000);
+        return result;
+    };
     const long = '946644866442674878326487248';
     let start = null;
     const signal = global.stage.connect('after-paint', () => {
@@ -46,11 +54,15 @@ async function runTest(ext) {
     global.stage.disconnect(signal);
     if (side !== ext.side)
         throw new Error('Rebuilt the side panel while typing');
+    if (queries.length !== samples.length)
+        throw new Error('Expected one query per digit');
+    queries.sort((a, b) => a - b);
     samples.sort((a, b) => a - b);
     handlers.sort((a, b) => a - b);
     const p = (n, times = samples) => times[Math.ceil(times.length * n) - 1];
     console.log('PKTEST perf', JSON.stringify({keys: samples.length, median: p(.5), p95: p(.95),
         max: p(1), handlerMedian: p(.5, handlers), handlerP95: p(.95, handlers),
+        queryMedian: p(.5, queries), queryP95: p(.95, queries),
         sideKeys: side?.keys.length ?? 0, scale,
         glass: !!ext.blur || ext.kb.has_style_class_name('bms-keyboard-surface')}));
     ext.dismiss();
