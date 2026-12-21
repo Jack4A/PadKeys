@@ -65,3 +65,7 @@ cd PadKeys
 - `SCHEME=prefer-dark SIZE=940x1310 MODULE=ibus bash tests/desktop.sh` 验证深色竖屏和直接使用输入法模块的应用。
 
 [26 键截图](previews/abc.png) · [九键截图](previews/nine.png) · [全键盘截图](previews/full.png) · [深色竖屏截图](previews/full-dark.png)
+
+## 许可证
+
+Copyright © 2026 Jack4A。PadKeys 源码采用 [GNU GPL 第 3 版或任何后续版本](LICENSE)（`GPL-3.0-or-later`）。本项目不附带 WowType 词库、生成的九键索引或字体文件。第三方软件和数据各自遵循其原有许可证。
