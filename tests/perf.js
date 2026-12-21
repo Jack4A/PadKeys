@@ -12,6 +12,13 @@ async function runTest(ext) {
     ext.loadData();
     if (ext.drawnLayout !== 'nine' || !ext.chinese)
         throw new Error('Nine-key Chinese input unavailable');
+    const side = ext.side;
+    const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+    if (side) {
+        const {main, side: other} = nineGeometry(ext.width, Main.layoutManager.keyboardMonitor.height / scale);
+        if (Math.abs(ext.keypad.width / scale - main) > 2 || Math.abs(side.grid.width / scale - other) > 2)
+            throw new Error('Unexpected scaled pane widths');
+    }
     const samples = [];
     const handlers = [];
     const long = '946644866442674878326487248';
@@ -37,11 +44,14 @@ async function runTest(ext) {
         await wait(90);
     }
     global.stage.disconnect(signal);
+    if (side !== ext.side)
+        throw new Error('Rebuilt the side panel while typing');
     samples.sort((a, b) => a - b);
     handlers.sort((a, b) => a - b);
     const p = (n, times = samples) => times[Math.ceil(times.length * n) - 1];
     console.log('PKTEST perf', JSON.stringify({keys: samples.length, median: p(.5), p95: p(.95),
         max: p(1), handlerMedian: p(.5, handlers), handlerP95: p(.95, handlers),
+        sideKeys: side?.keys.length ?? 0, scale,
         glass: !!ext.blur || ext.kb.has_style_class_name('bms-keyboard-surface')}));
     ext.dismiss();
     await Main.extensionManager._callExtensionDisable(ext.uuid);

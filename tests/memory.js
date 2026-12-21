@@ -19,7 +19,7 @@ async function memoryTest(ext) {
         const field = name => Number(stats.match(new RegExp('^' + name + ': +([0-9]+)', 'm'))[1]);
         const result = {phase, anon: field('Pss_Anon'), file: field('Pss_File'), pss: field('Pss'),
             actors: count(Main.keyboard.keyboardActor), stock: count(ext.kb?._aspectContainer),
-            buttons: ext.buttons?.size ?? 0};
+            buttons: ext.buttons?.size ?? 0, sideKeys: ext.side?.keys.length ?? 0};
         if (child) {
             result.worker = Number(child.match(/^Pss: +(\d+)/m)[1]);
             result.pss += result.worker;
@@ -80,6 +80,7 @@ async function memoryTest(ext) {
     await measure('hidden');
     if (ext.kb.visible || ext.blur || ext.buttons || ext.bar || ext.spell ||
         ext.history?.pages.size || ext.history?.undo || ext.history?.previous ||
+        ext.side || ext.panes || ext.keypad || ext.spellRow ||
         ext.decoder || ext.indexStream || ext.choices.length || ext.code || ext.body.get_n_children())
         throw new Error('PadKeys retained controls, blur or T9 resources after hiding');
     if (natural) {

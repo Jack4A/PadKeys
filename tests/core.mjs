@@ -3,7 +3,20 @@ import fs from 'node:fs';
 import {LearningPage, canLearn} from '../extension/learning.js';
 import {open} from './open.mjs';
 import {encode, hasKeyboard} from '../extension/core.js';
-import {layouts, shifted} from '../extension/layouts.js';
+import {layouts, nineGeometry, shifted, sidePages} from '../extension/layouts.js';
+
+assert.equal(nineGeometry(940, 1310), null);
+assert.equal(nineGeometry(1000, 1000), null);
+assert.deepEqual(nineGeometry(1696, 1200), {main: 605, side: 490});
+for (const w of [800, 940, 1024, 1280, 1440, 1696]) {
+    const {main, side} = nineGeometry(w, 600);
+    assert.ok(main + side + 24 <= w && main > side);
+}
+for (const keys of Object.values(sidePages)) {
+    assert.equal(keys.length, 16);
+    assert.equal(new Set(keys).size, 16);
+}
+assert.equal(sidePages.数字.filter(k => /[0-9]/.test(k)).length, 10);
 
 const pad = `N: Name="OnePlus Pad 2 Pro Keyboard"
 H: Handlers=sysrq kbd leds event9

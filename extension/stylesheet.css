@@ -136,3 +136,12 @@
     background-gradient-start: #006ae2;
     background-gradient-end: #005dc8;
 }
+
+/* Leave the full candidate strip above both panes. */
+.pk-side-spell { padding: 0; spacing: 4px; }
+.pk-spell .pk-group .pk-tab { padding: 0 13px; font-size: 15px; }
+.pk-spell .pk-group .pk-tab.pk-on { background-color: rgba(255,255,255,0.94); color: #101114; }
+.pk-dark .pk-spell .pk-group .pk-tab.pk-on { background-color: rgba(255,255,255,0.21); color: white; }
+.pk-narrow .pk-key.pk-nine { font-size: 16px; }
+.pk-narrow .pk-key.pk-fn { font-size: 14px; }
+.pk-compact .pk-spell .pk-group .pk-tab { padding: 0 8px; font-size: 14px; }

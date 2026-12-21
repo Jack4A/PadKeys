@@ -11,7 +11,7 @@ import {FocusListener} from './focus.js';
 import {canLearn} from './learning.js';
 import {encode, hasKeyboard} from './core.js';
 import {openDictionary, WordHistory} from './dictionary.js';
-import {groups, layouts, names, shifted} from './layouts.js';
+import {groups, layouts, names, nineGeometry, shifted, sidePages} from './layouts.js';
 
 const mods = {Ctrl: Clutter.KEY_Control_L, Ctrl_R: Clutter.KEY_Control_R, Alt: Clutter.KEY_Alt_L,
     Shift: Clutter.KEY_Shift_L, Super: Clutter.KEY_Super_L};
@@ -20,6 +20,7 @@ const tabs = {abc: '26 键拼音', nine: '九键拼音', full: '全键盘'};
 // same columns on both layouts. The language key stays under the finger.
 const columns = (layout, units) => Math.round(units * (layout === 'nine' ? 20 : 10));
 const P = Clutter.InputContentPurpose;
+const editKeys = {'行首': 'Home', '←': 'Left', '→': 'Right', '行尾': 'End', '退格': 'BackSpace', '删除': 'Delete'};
 const soundKeys = [',', '.', '?'];
 const repeatable = ['BackSpace', 'Left', 'Right', 'Up', 'Down', 'Delete'];
 const later = (ms, fn) => GLib.timeout_add_once(GLib.PRIORITY_DEFAULT, ms, fn);
@@ -67,6 +68,9 @@ export default class PadKeys extends Extension {
             if (Object.hasOwn(tabs, layout))
                 this.layout = layout;
         } catch { /* first use */ }
+        this.nineLeft = false;
+        try { this.nineLeft = read(this.store + '-side').trim() === 'left'; } catch { /* default right */ }
+        this.sidePage = '符号';
         this.mode = 'zh';
         this.keys = new Set();
         this.held = new Map();
@@ -363,6 +367,7 @@ export default class PadKeys extends Extension {
 
     dropData() {
         this.pendingDigits = '';
+        this.pendingLiteral = null;
         this.history?.close();
         this.decoder = null;
         this.indexStream?.close(null);
@@ -417,8 +422,10 @@ export default class PadKeys extends Extension {
         this.width = w;
         if (this.bar)
             this.bar.height = Math.round(Math.min(48, height / scale / 7) * scale);
-        if (this.spell)
+        if (this.spell) {
             this.spell.height = Math.round(Math.min(41, height / scale / 8) * scale);
+            this.arrangeNine(w, h, scale);
+        }
     }
 
     get numeric() {
@@ -486,6 +493,7 @@ export default class PadKeys extends Extension {
         this.sounds = [];
         this.committing = false;
         this.pendingDigits = '';
+        this.pendingLiteral = null;
         this.spellPage = 0;
     }
 
@@ -675,6 +683,7 @@ export default class PadKeys extends Extension {
     clearLayout() {
         this.cancelMenu();
         this.body.destroy_all_children();
+        this.panes = this.keypad = this.side = this.spellRow = null;
         this.wordSlots = this.spellSlots = this.editTools = this.pageButtons = null;
         this.drawnLayout = this.words = this.barState = null;
         this.bar = this.spell = this.buttons = this.picker = null;
@@ -704,7 +713,15 @@ export default class PadKeys extends Extension {
         }
         const grid = new Clutter.GridLayout({column_homogeneous: true, row_homogeneous: true});
         const holder = new St.Widget({layout_manager: grid, x_expand: true, y_expand: true});
-        this.body.add_child(holder);
+        if (layout === 'nine') {
+            this.panes = new St.BoxLayout({x_expand: true, y_expand: true});
+            this.body.add_child(this.panes);
+            this.keypad = holder;
+            this.panes.add_child(holder);
+            this.spellRow = this.spell;
+        } else {
+            this.body.add_child(holder);
+        }
         this.buttons = new Map();
         layouts[layout].forEach((row, y) => {
             let x = 0;
@@ -733,6 +750,130 @@ export default class PadKeys extends Extension {
         this.size();
         this.labels();
         this.toolbar();
+    }
+
+    // Resize only the two containers. Rotation and swapping hands leave
+    // the main actors, ongoing composition, decoder and history intact.
+    arrangeNine(width, height, scale) {
+        const geometry = nineGeometry(width, height);
+        const changed = Boolean(geometry) !== Boolean(this.side);
+        if (changed) {
+            this.stopRepeat();
+            this.closePicker();
+            this.cancelMenu();
+            this.spell.destroy_all_children();
+            this.spellSlots = [];
+            this.spellPage = 0;
+            this.barState = null;
+            if (geometry) {
+                this.buildSide();
+            } else {
+                this.side.grid.destroy();
+                this.side.gap.destroy();
+                this.side = null;
+                this.spellRow = this.spell;
+                this.keypad.x_expand = true;
+                this.keypad.width = -1;
+            }
+        }
+        if (geometry) {
+            this.keypad.width = geometry.main * scale;
+            this.side.grid.width = geometry.side * scale;
+            toggle(this.panes, 'pk-narrow', width < 1050);
+        } else if (changed) {
+            toggle(this.panes, 'pk-narrow', false);
+        }
+        if (changed && this.editTools)
+            this.refreshToolbar();
+    }
+
+    buildSide() {
+        const layout = new Clutter.GridLayout({column_homogeneous: true, row_homogeneous: true});
+        const grid = new St.Widget({layout_manager: layout, y_expand: true});
+        const gap = new St.Widget({x_expand: true});
+        this.keypad.x_expand = false;
+        this.panes.add_child(gap);
+        this.panes.add_child(grid);
+        const tabs = new St.BoxLayout({style_class: 'pk-group'});
+        const flip = this.button('换边', 'pk-tool', () => {
+            this.nineLeft = !this.nineLeft;
+            this.placeSide();
+            try {
+                GLib.file_set_contents(this.store + '-side', this.nineLeft ? 'left' : 'right');
+            } catch { console.warn('PadKeys: 无法保存九键位置'); }
+        }, false);
+        this.spellRow = new St.BoxLayout({x_expand: true, style_class: 'pk-bar pk-side-spell'});
+        this.spell.add_child(tabs);
+        this.spell.add_child(this.spellRow);
+        this.spell.add_child(flip);
+        const keys = [];
+        for (let i = 0; i < 16; i++) {
+            const button = this.button('', 'pk-key', () => button._pkAction());
+            keys.push(button);
+            layout.attach(button, i % 4, Math.floor(i / 4), 1, 1);
+        }
+        for (const title of Object.keys(sidePages)) {
+            tabs.add_child(this.button(title, 'pk-tool pk-tab', () => this.selectSidePage(title), false));
+        }
+        // Child buttons expand within their cells, not into the gap.
+        grid.x_expand = false;
+        this.side = {grid, gap, tabs, flip, keys};
+        this.placeSide();
+        this.selectSidePage(this.sidePage);
+    }
+
+    placeSide() {
+        this.stopRepeat();
+        const {grid, gap, tabs} = this.side;
+        this.panes.set_child_at_index(grid, this.nineLeft ? 2 : 0);
+        this.panes.set_child_at_index(gap, 1);
+        this.spell.set_child_at_index(tabs, this.nineLeft ? 2 : 0);
+    }
+
+    selectSidePage(title) {
+        this.closePicker();
+        this.sidePage = title;
+        for (const button of this.side.tabs.get_children())
+            toggle(button, 'pk-on', button.label === title);
+        this.side.keys.forEach((button, i) => {
+            const label = sidePages[title][i];
+            button.label = label;
+            toggle(button, 'pk-fn', title === '编辑' && i < 8);
+            button._pkAction = () => this.pressSide(label);
+        });
+    }
+
+    pressSide(label) {
+        if (!this.side || !this.chinese || this.switching)
+            return;
+        const editing = label in editKeys || label === '撤销' || label === '全选';
+        if (this.committing) {
+            // Only coalesce literal keys from the same pad while its
+            // previous AT-SPI insert is finishing. Never replay edits.
+            const queue = this.pendingLiteral;
+            if (!editing && queue?.page === this.sidePage && queue.text.length < 32)
+                queue.text += label;
+            return;
+        }
+        this.closePicker();
+        if (editing) {
+            this.history?.reset();
+            if (label in editKeys)
+                this.send(editKeys[label]);
+            else
+                this.combo(label === '撤销' ? 'z' : 'a');
+            if (!this.code && this.choices.length) {
+                this.clearCode();
+                this.toolbar();
+            }
+            return;
+        }
+        // Punctuation completes a word. The numeric page is independent:
+        // literal digits must never select a reading or replace pinyin.
+        if (this.code && this.sidePage !== '数字' && !this.single)
+            this.commitChoice(0, label);
+        else
+            this.insertLiteral(label);
     }
 
     labels() {
@@ -883,7 +1024,7 @@ export default class PadKeys extends Extension {
             this.barWidth = this.width;
             this.cancelMenu();
             this.bar.destroy_all_children();
-            this.spell?.destroy_all_children();
+            this.spellRow?.destroy_all_children();
             this.wordSlots = [];
             this.spellSlots = [];
             this.buildBar();
@@ -926,7 +1067,7 @@ export default class PadKeys extends Extension {
             const spellings = [];
             this.spellingTools((label, style, action, expand = true) =>
                 spellings.push([label, style, action, expand]));
-            this.syncTools(this.spell, this.spellSlots, spellings);
+            this.syncTools(this.spellRow, this.spellSlots, spellings);
         }
     }
 
@@ -987,6 +1128,8 @@ export default class PadKeys extends Extension {
             return;
         }
         if (!this.code) {
+            if (this.side)
+                return;
             for (const id of ['!', ':', ';', '@', '-', '/', '(', ')'])
                 slot(id, '', () => this.press(id));
             return;
@@ -1007,7 +1150,8 @@ export default class PadKeys extends Extension {
                 this.single = !this.single;
                 this.digits(this.code);
             }, false);
-        const n = Math.max(1, Math.min(6, Math.floor((this.width - 540) / 85)));
+        const reserved = this.side ? 810 : 540;
+        const n = Math.max(1, Math.min(6, Math.floor((this.width - reserved) / 85)));
         const start = 3 + n * this.spellPage;
         this.sounds.slice(start, start + n).forEach(py => slot(py, '', () => this.pinSound(py)));
         if (this.sounds.length > 3 + n)
@@ -1103,6 +1247,59 @@ export default class PadKeys extends Extension {
             this.modeUpdate('zh');
     }
 
+    async insertText(word, choices) {
+        const target = global.display.focus_window;
+        const current = () => this.active && this.kb.visible && this.chinese &&
+            target === global.display.focus_window && choices === this.choices;
+        if (Main.inputMethod.currentFocus) {
+            Main.inputMethod.commit(word);
+            return current();
+        }
+        this.committing = true;
+        let ok = false;
+        try {
+            ok = await this.listener.insert(word, () => current() && !Main.inputMethod.currentFocus);
+        } catch { /* Client disappeared or lacks EditableText. */ }
+        if (this.choices === choices) {
+            this.committing = false;
+            if (!ok || !current())
+                this.pendingDigits = '';
+        }
+        if (!current())
+            return false;
+        if (!ok)
+            Main.notify('平板键盘', '无法插入九键文字。请取消文本选区，或切换到 26 键输入。');
+        return ok;
+    }
+
+    async insertLiteral(text) {
+        const choices = this.choices;
+        const queue = {page: this.sidePage, text: ''};
+        this.pendingLiteral = queue;
+        try {
+            do {
+                if (!await this.insertText(text, choices) || choices !== this.choices ||
+                    this.pendingLiteral !== queue)
+                    return;
+                text = queue.text;
+                queue.text = '';
+            } while (text);
+        } finally {
+            if (this.pendingLiteral === queue)
+                this.pendingLiteral = null;
+        }
+        this.history?.reset();
+        const pending = this.pendingDigits;
+        this.pendingDigits = '';
+        if (pending) {
+            this.single = false;
+            this.digits((this.code + pending).slice(0, 32));
+        } else if (!this.code && this.choices.length) {
+            this.clearCode();
+            this.toolbar();
+        }
+    }
+
     async commitChoice(index, suffix = '') {
         const choice = this.choices[index];
         if (!choice || this.committing || !this.chinese)
@@ -1119,9 +1316,6 @@ export default class PadKeys extends Extension {
             return;
         }
         const choices = this.choices;
-        const target = global.display.focus_window;
-        const current = () => this.active && this.kb.visible && this.chinese &&
-            target === global.display.focus_window && choices === this.choices;
         const code = this.segments.map(s => encode(s.py)).join('') + (this.code || choice.code);
         let selected = choice;
         if (this.segments.length) {
@@ -1131,29 +1325,7 @@ export default class PadKeys extends Extension {
         }
         if (this.pins.length && !selected.learnable && selected.word.length <= 4 && encode(selected.py) === code)
             selected = {...selected, learnable: true};
-        const word = selected.word + suffix;
-        if (Main.inputMethod.currentFocus) {
-            Main.inputMethod.commit(word);
-        } else {
-            this.committing = true;
-            let ok = false;
-            try {
-                ok = await this.listener.insert(word, () => current() && !Main.inputMethod.currentFocus);
-            } catch { /* Client disappeared or lacks EditableText. */ }
-            if (this.choices === choices)
-                this.committing = false;
-            if (!current()) {
-                if (this.choices === choices)
-                    this.pendingDigits = '';
-                return;
-            }
-            if (!ok) {
-                this.pendingDigits = '';
-                Main.notify('平板键盘', '无法插入九键候选。请取消文本选区，或切换到 26 键输入。');
-                return;
-            }
-        }
-        if (!current())
+        if (!await this.insertText(selected.word + suffix, choices) || choices !== this.choices)
             return;
         const next = this.history.record(code, selected, suffix, this.pins.length > 0 || this.segments.length > 0);
         const pending = this.pendingDigits;
@@ -1262,6 +1434,10 @@ export default class PadKeys extends Extension {
             else
                 this.keys.add(id);
             this.labels();
+            return;
+        }
+        if (id === '123' && this.side) {
+            this.selectSidePage(this.sidePage === '数字' ? '符号' : '数字');
             return;
         }
         if (['123', 'more', 'back'].includes(id)) {

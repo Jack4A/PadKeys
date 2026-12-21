@@ -99,12 +99,24 @@ fi
 grep -E '^(ENTRY|CTRL)' "$HOME/client.log"
 test -f "$HOME/done"
 grep -q 'PKTEST language-roundtrip true' "$HOME/shell.log"
+if grep -q 'PKTEST orientation dual true' "$HOME/shell.log"; then
+    grep -q '^ENTRY 你好6$' "$HOME/client.log"
+    if [[ ${MODULE:-wayland} == ibus ]]; then
+        grep -q '^ENTRY 你好678$' "$HOME/client.log"
+    fi
+    if [[ ${T9_CHECK:-0} == 1 ]]; then
+        grep -q '^ENTRY 你好中国谢谢这些这些。$' "$HOME/client.log"
+    fi
+else
+    grep -q 'PKTEST orientation portrait true' "$HOME/shell.log"
+fi
 if [[ ${T9_CHECK:-0} == 1 ]]; then
     grep -q 'PKTEST t9-pins true' "$HOME/shell.log"
     if [[ ${MODULE:-wayland} == ibus ]]; then
         grep -q 'PKTEST type-ahead true' "$HOME/shell.log"
     fi
     grep -q 'PKTEST swipe true' "$HOME/shell.log"
+    grep -q 'PKTEST rotation true' "$HOME/shell.log"
     grep -q 'PKTEST mobile true' "$HOME/shell.log"
     grep -q '^ENTRY 你好中国谢谢这些这些米好$' "$HOME/client.log"
     grep -q 'PKTEST learned true' "$HOME/shell.log"

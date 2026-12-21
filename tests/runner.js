@@ -50,12 +50,75 @@ async function runTest(ext) {
     await poke(ext.buttons.get('globe'));
     await capture('picker');
     await poke(ext.picker.get_child_at_index(1));
-    if (ext.spell.get_children().map(button => button.label).join('') !== '!:;@-/()')
-        throw new Error('Unexpected nine-key punctuation row');
+    const monitor = Main.layoutManager.keyboardMonitor;
+    const landscape = monitor.width > monitor.height;
+    const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+    const originalRow = () => ext.spell.get_children().filter(b => b.visible).map(b => b.label).join('');
+    if (!!ext.side !== landscape || (!landscape && originalRow() !== '!:;@-/()'))
+        throw new Error('Wrong nine-key orientation');
+    const x = actor => actor.get_transformed_position()[0];
+    const sideTest = async () => {
+        const main = ext.keypad;
+        const {keys, grid, tabs, flip} = ext.side;
+        const letters = ext.buttons.get('t2');
+        const geometry = nineGeometry(monitor.width / scale, monitor.height / scale);
+        log('pane-widths', main.width / scale, grid.width / scale);
+        if (Math.abs(main.width / scale - geometry.main) > 2 ||
+            Math.abs(grid.width / scale - geometry.side) > 2)
+            throw new Error('Pane widths do not match thumb layout');
+        const decoder = ext.decoder;
+        const current = ext.choices;
+        const check = left => {
+            if (ext.keypad !== main || ext.decoder !== decoder || ext.choices !== current ||
+                ext.code !== '94664486' || ext.buttons.get('t2') !== letters ||
+                ext.side.keys[0] !== keys[0] || (x(main) < x(grid)) !== left ||
+                (x(tabs) < x(flip)) === left || x(ext.buttons.get('t2')) >= x(ext.buttons.get('t3')))
+                throw new Error('Side layout or composition changed');
+        };
+        check(false);
+        await poke(flip);
+        check(true);
+        if (read(ext.store + '-side').trim() !== 'left') throw new Error('Missing side preference');
+        await capture('nine-left');
+        await poke(ext.buttons.get('123'));
+        check(true);
+        await capture('nine-number');
+        if (keys[6].label !== '6' || ext.sidePage !== '数字') throw new Error('Numeric keypad');
+        if (Main.inputMethod.currentFocus) {
+            await poke(keys[6]);
+        } else {
+            const insert = ext.listener.insert.bind(ext.listener);
+            ext.listener.insert = async (...args) => { await sleep(220); return insert(...args); };
+            await poke(keys[6]);
+            ext.pressSide('7');
+            ext.pressSide('8');
+            await sleep(650);
+            if (ext.pendingLiteral || ext.committing) throw new Error('Literal insertion stuck');
+            ext.listener.insert = insert;
+        }
+        await sleep(180);
+        check(true);
+        await poke(tabs.get_child_at_index(2));
+        await capture('nine-edit');
+        if (keys[5].label !== '退格') throw new Error('Editing keypad');
+        if (!Main.inputMethod.currentFocus) {
+            await poke(keys[5]);
+            await poke(keys[5]);
+        }
+        await poke(keys[5]);
+        check(true);
+        await poke(tabs.get_first_child());
+        await poke(flip);
+        check(false);
+        if (keys[0].label !== '，') throw new Error('Missing punctuation');
+    };
     await capture('nine-empty');
     await tap(['t9','t4','t6','t6','t4','t4','t8','t6']);
     log('paged', !!ext.indexStream && ext.decoder.data.blocks.size <= 16 && ext.decoder.data.directories.size <= 4);
     await capture('nine');
+    if (landscape)
+        await sideTest();
+    log('orientation', landscape ? 'dual' : 'portrait', true);
     if (GLib.getenv('T9_CHECK') === '1' && !Main.inputMethod.currentFocus) {
         // Slow the real AT-SPI insert. The next digits must survive, a
         // correction edits only the pending composition, and it is never
@@ -213,6 +276,18 @@ async function runTest(ext) {
         ext.digits('64426');
         await sleep(180);
         await poke(sound('mi'));
+        const keypad = ext.keypad, pinned = ext.choices;
+        // Feed a rotated geometry to the same code as monitor changes.
+        for (const rotated of [true, false]) {
+            const {width, height} = monitor;
+            ext.arrangeNine((rotated ? height : width) / scale, (rotated ? width : height) / scale, scale);
+            ext.toolbar();
+            await sleep(180);
+            if (!!ext.side !== (rotated ? !landscape : landscape) || ext.choices !== pinned ||
+                ext.keypad !== keypad || ext.pins[0] !== 'mi' || ext.code !== '64426')
+                throw new Error('Composition discarded during rotation');
+        }
+        log('rotation', true);
         if (ext.choices[0].word !== '米糕') throw new Error('Wrong sound');
         await capture('sound');
         await poke(sound('逐字'));
@@ -230,6 +305,11 @@ async function runTest(ext) {
         if (ext.history.open('6').terms.some(t => t.word === '米好'))
             throw new Error('Did not roll back learning');
         await poke(ext.buttons.get('BackSpace'));
+        if (landscape) {
+            await poke(ext.side.keys[1]);
+            await sleep(160);
+            await poke(ext.buttons.get('BackSpace'));
+        }
         log('mobile', true);
         log('learned', true);
     }
@@ -243,7 +323,7 @@ async function runTest(ext) {
     await capture('english');
     const englishX = ext.buttons.get('lang').get_transformed_position()[0];
     log('language-position', languageX, englishX);
-    if (Math.abs(englishX - languageX) > 2)
+    if (ext.side || (!landscape && Math.abs(englishX - languageX) > 2))
         throw new Error('Language key moved between layouts');
     if (ext.drawnLayout !== 'abc' || ext.mode !== 'en' || ext.code || ext.decoder ||
         ext.buttons.get('lang').label !== '中文' || read(ext.store).trim() !== 'nine')
@@ -255,6 +335,8 @@ async function runTest(ext) {
     await tap(['lang']);
     if (ext.drawnLayout !== 'nine' || ext.mode === 'en' || ext.decoder)
         throw new Error('Chinese did not return to lazy nine-key');
+    if (!!ext.side !== landscape || Math.abs(x(ext.buttons.get('lang')) - languageX) > 2)
+        throw new Error('Nine-key position changed on returning from ABC');
     log('language-roundtrip', true);
     await tap(['lang']);
     await poke(ext.buttons.get('globe'));

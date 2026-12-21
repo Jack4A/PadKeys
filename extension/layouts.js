@@ -46,3 +46,21 @@ export const names = {
     space: '空格', Shift: '⇧', Super: 'Super', Insert: 'Ins', more: '#+=',
     sep: '1   分词', clear: '清空', back: '返回',
 };
+
+// Only landscape Chinese nine-key uses this keypad. All pages share the
+// same 4 × 4 buttons, independently of the pinyin digit keys.
+export const sidePages = {
+    '符号': chars('，。？！、；：…「」《》（）—～'),
+    '数字': chars('123+456−789%.0:/'),
+    '编辑': ['行首', '←', '→', '行尾', '撤销', '退格', '删除', '全选', ...chars('（）「」，。？！')],
+};
+
+export function nineGeometry(width, height) {
+    if (width <= height)
+        return null;
+    const compact = width < 970 || height < 720;
+    return {
+        main: Math.min(605, Math.floor(width * (compact ? .56 : .51))),
+        side: Math.min(490, Math.floor(width * (compact ? .41 : .40))),
+    };
+}
