@@ -70,7 +70,7 @@ if [[ ${IDLE:-0} != 1 ]]; then
 fi
 # Natural memory runs also wait for ordinary typing and post-hide samples.
 timeout=48
-if [[ ${MEMORY_NATURAL:-0} == 1 ]]; then timeout=72; fi
+if [[ ${MEMORY_NATURAL:-0} == 1 || ${T9_CHECK:-0} == 1 ]]; then timeout=84; fi
 for ((i=0; i<timeout; i++)); do
   if test -f "$HOME/done"; then break; fi
   sleep 0.5

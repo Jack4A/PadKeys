@@ -10,6 +10,28 @@ import sys
 ALPHABET = "abcdefghijklmnopqrstuvwxyz"
 T9 = str.maketrans(ALPHABET, "22233344455566677778889999")
 
+# Each extra fragment pays a boundary cost. Otherwise very common single
+# syllables can outscore a complete word with the same T9 digits.
+SCALE = 1_000_000_000
+PHRASES = Path(__file__).with_name("t9-phrases.txt")
+
+
+def add_phrases(best):
+    seen = set()
+    for line in PHRASES.read_text(encoding="utf-8").splitlines():
+        py = line.partition("#")[0].strip()
+        if not py:
+            continue
+        if not re.fullmatch("[a-z]+( [a-z]+){1,5}", py) or len(py.replace(" ", "")) > 26:
+            raise ValueError(f"九键补充词格式错误 {py}")
+        if py in seen:
+            raise ValueError(f"重复的九键补充词 {py}")
+        seen.add(py)
+        # A small conversational prior for ambiguous T9 input. Never
+        # reduce the original score or let the bonus grow unbounded.
+        freq = best.get(py, 0)
+        best[py] = max(freq, 500_000, min(3 * freq, 2_500_000))
+
 
 def compile_index(source, dest):
     best = {}
@@ -26,13 +48,14 @@ def compile_index(source, dest):
             best[py] = max(best.get(py, 0), int(count))
     if len(best) < 1000:
         raise ValueError("无法解析 WowType 词库")
+    add_phrases(best)
     rows = defaultdict(list)
     for py, freq in best.items():
         letters = py.replace(" ", "")
         digits = letters.translate(T9)
         # Negative log probability, in tenths. A multi-syllable word is
         # usually preferable to the same sequence of independent characters.
-        cost = max(1, round(10 * math.log(200_000_000 / max(1, freq))))
+        cost = max(1, round(10 * math.log(SCALE / max(1, freq))))
         rows[digits].append((cost, py))
     # Bound reads on the Shell thread to one small block per cache miss.
     # Keep the sorted index byte-compatible with version 2.

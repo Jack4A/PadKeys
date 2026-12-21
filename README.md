@@ -41,7 +41,9 @@ cd PadKeys-v3
 
 26 键与全键盘通过 Mutter 虚拟键盘发送按键。输入 `nihao` 后，WowType 提供“你好”等候选。分词、汉字排序、纠错和已学词汇由已安装的 WowType 负责。
 
-九键按手机字母分组将拼音映射到 2 至 9。安装程序从本机 `/usr/share/wowtype/lexicon.tsv` 生成 `t9.idx` 和分页目录 `t9.pages`，相同拼音保留最高词频。输入时按词频代价组合多段拼音，保留多种可能读音，再把所选拼音交给 WowType。输入 `64426` 可选 `ni hao`，输入 `94664486` 可选 `zhong guo`。拼音行的“换一组”查看更多读音，汉字行的左右箭头翻看其他候选。
+九键按手机字母分组将拼音映射到 2 至 9。安装程序从本机 `/usr/share/wowtype/lexicon.tsv` 生成 `t9.idx` 和分页目录 `t9.pages`，相同拼音先保留最高词频。编译时合入 [九键常用拼音](t9-phrases.txt)，优先匹配完整词组，减少把多个高频单字拼成错误首选的情况。输入时按词频代价组合多段拼音，保留多种可能读音，再把所选拼音交给 WowType。输入 `64426` 可选 `ni hao`，输入 `94664486` 可选 `zhong guo`。拼音行的“换一组”查看更多读音，汉字行的左右箭头翻看其他候选。
+
+例如，`943943` 同时对应“谢谢”和“这些”，`92626` 同时对应“晚安”和“早安”。点拼音行可以切换读音。相同拼音的汉字排序仍由 WowType 负责。补充表只影响九键，按文件格式修改后重新安装即可，不会修改 WowType 的词库或个人输入记录。
 
 九键一次最多解码 32 个数字。长句可分段输入，重码时首选可能与预期不同。英文九键用连续点按切换字母，停顿约 0.65 秒后输入。数字和常用符号请点 123。
 
@@ -72,6 +74,8 @@ cd PadKeys-v3
 在本目录运行 `/usr/bin/python3 install.py` 安装或更新。更新 WowType 词库后可以重复执行以重新编译索引，然后注销并重新登录。扩展位于 `~/.local/share/gnome-shell/extensions/padkeys@local.jack`。可以在 GNOME 扩展管理器中停用，或运行 `/usr/bin/python3 install.py --uninstall` 移除。
 
 - `node tests/core.mjs ~/.local/share/gnome-shell/extensions/padkeys@local.jack/t9.idx` 验证键位、设备识别、拼音和重码选择。
+- `node tests/ranking.mjs ~/.local/share/gnome-shell/extensions/padkeys@local.jack/t9.idx` 回放 158 条手选拼音，统计首选和前三命中。样本包含用于调优的常用语，结果只用于版本对比。
+- `T9_CHECK=1 bash tests/desktop.sh` 额外验证六组九键输入的拼音和实际汉字候选。
 - `bash tests/desktop.sh` 在临时 HOME、独立 D-Bus 和无界面的 GNOME 中，用模拟触摸操作 GTK 4 输入框，并模拟实体键盘有无。该测试需要本机 GNOME、Fcitx 5、WowType、Kimpanel 和 Python GI 环境。
 - `SCHEME=prefer-dark SIZE=940x1310 MODULE=ibus bash tests/desktop.sh` 验证深色竖屏和直接使用输入法模块的应用。
 

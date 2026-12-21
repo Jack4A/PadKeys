@@ -1,0 +1,105 @@
+# 九键拼音补充表。每行一组无声调拼音，音节之间用空格分隔。
+# 只调整数字到拼音的排序，不指定或替换 WowType 的汉字候选。
+
+# 问候和简短回复
+ni hao
+ni hao ma
+zai ma
+hai zai ma
+ni zai ma
+zai bu zai
+zai gan ma
+ni zai gan ma
+ni zai na li
+zao an
+wan an
+zao shang hao
+wan shang hao
+wan dian jian
+ming tian jian
+hui tou jian
+hao de
+hao a
+hao ba
+ke yi ma
+ni ke yi ma
+you kong ma
+you shi ma
+fang bian ma
+you shi jian ma
+chi fan le ma
+shui le ma
+dao jia le ma
+zen me la
+zen me hui shi
+zen me ban
+mei shi ba
+mei wen ti
+bu hao yi si
+xie xie
+xie xie ni
+bu yong xie
+bu ke qi
+mei guan xi
+dui bu qi
+xin ku le
+shou dao le
+wo zhi dao le
+wo bu zhi dao
+wo ye shi
+wo ai ni
+wo xiang ni
+wo xiang qu
+wo kan kan
+wo kan yi xia
+wo lai le
+wo hui lai le
+wo dao le
+wo dao jia le
+zai lu shang
+ma shang dao
+deng wo yi xia
+deng yi xia
+shao deng yi xia
+yi hui er
+yi hui er jian
+gei wo fa yi xia
+fa ge wei zhi
+da dian hua
+hui dian hua
+
+# 手机、平板和输入法
+ping ban
+ping ban dian nao
+chu mo ping
+ping mu jian pan
+jiu jian
+quan ping
+jiu gong ge
+jiu jian pin yin
+jiu jian shu ru fa
+quan jian pan
+quan pin
+shu ru fa
+da zi
+ci ku
+hou xuan ci
+zhong ying wen
+qie huan
+an jian
+chang an
+yu yin shu ru
+fu zhi
+zhan tie
+jie tu
+chong qi
+kai yuan
+lian jie
+lan ya
+er ji
+chong dian
+shou ji hao
+yan zheng ma
+sao yi sao
+er wei ma
+you xi

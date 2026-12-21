@@ -56,6 +56,21 @@ async function runTest(ext) {
     await capture('nine');
     await poke(ext.bar.get_child_at_index(1));
     await sleep(360);
+    // Verify real WowType candidates as well as the digit-to-Pinyin layer.
+    if (GLib.getenv('T9_CHECK') === '1') {
+        for (const [code, py, word] of [
+            ['962464', 'wo ai ni', '我爱你'], ['943943', 'xie xie', '谢谢'],
+            ['92626', 'wan an', '晚安'], ['92462', 'zai ma', '在吗'],
+            ['5485426', 'jiu jian', '九键'], ['6442662', 'ni hao ma', '你好吗'],
+        ]) {
+            await tap([...code].map(digit => 't' + digit));
+            const choices = panel()?.table ?? [];
+            log('t9', code, ext.spellings[0], JSON.stringify(choices.slice(0, 6)));
+            if (ext.spellings[0] !== py || !choices.includes(word))
+                throw new Error('Missing T9 candidate ' + word);
+            await tap(['clear']);
+        }
+    }
     await poke(ext.switches.get_child_at_index(2));
     await tap(['lang','Shift','a','b','c','BackSpace']);
     log('unloaded', !ext.decoder && !ext.indexStream);
