@@ -9,7 +9,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import {FocusListener} from './focus.js';
 import {hasKeyboard} from './core.js';
-import {openDictionary} from './dictionary.js';
+import {openDictionary, WordHistory} from './dictionary.js';
 import {groups, layouts, names, shifted} from './layouts.js';
 
 const mods = {Ctrl: Clutter.KEY_Control_L, Ctrl_R: Clutter.KEY_Control_R, Alt: Clutter.KEY_Alt_L,
@@ -359,6 +359,7 @@ export default class PadKeys extends Extension {
     }
 
     dropData() {
+        this.history?.close();
         this.decoder = null;
         this.indexStream?.close(null);
         this.indexStream = null;
@@ -535,10 +536,12 @@ export default class PadKeys extends Extension {
     // Accept touch events directly, so a tap never takes keyboard focus.
     bind(actor, fn, repeat = false, holdId = null) {
         let down = false;
+        let target;
         let slot = null;
         const press = (finger = null) => {
             if (down)
                 return Clutter.EVENT_STOP;
+            target = actor._pkChoice ?? actor._pkAction;
             slot = finger;
             down = true;
             actor.add_style_pseudo_class('active');
@@ -564,11 +567,13 @@ export default class PadKeys extends Extension {
             actor.remove_style_pseudo_class('active');
             actor.set_hover(false);
             down = false;
+            const unchanged = target === (actor._pkChoice ?? actor._pkAction);
+            target = null;
             if (holdId) {
                 this.lift(holdId, ok);
                 if (!ok)
                     toggle(actor, 'pk-on', this.keys.has(holdId));
-            } else if (ok && !repeat) {
+            } else if (ok && !repeat && unchanged && actor.visible) {
                 fn();
             }
             return Clutter.EVENT_STOP;
@@ -576,7 +581,10 @@ export default class PadKeys extends Extension {
         actor.connect('button-press-event', () => press());
         actor.connect('button-release-event', () => release(true));
         actor.connect('leave-event', (_a, event) => {
-            release(false, event.get_event_sequence()?.get_slot() ?? null);
+            // Touch can stray just beyond a candidate before lift-off.
+            // Track its original sequence and cancel only a deliberate slide.
+            if (slot === null || !actor._pkChoice)
+                release(false, event.get_event_sequence()?.get_slot() ?? null);
             return Clutter.EVENT_PROPAGATE;
         });
         actor.connect('touch-event', (_a, event) => {
@@ -584,6 +592,17 @@ export default class PadKeys extends Extension {
             switch (event.type()) {
             case Clutter.EventType.TOUCH_BEGIN: return press(finger);
             case Clutter.EventType.TOUCH_CANCEL: return release(false, finger);
+            case Clutter.EventType.TOUCH_UPDATE:
+                if (down && finger === slot && actor._pkChoice) {
+                    const [x, y] = event.get_coords();
+                    const [left, top] = actor.get_transformed_position();
+                    const [width, height] = actor.get_transformed_size();
+                    const slop = 10 * St.ThemeContext.get_for_stage(global.stage).scale_factor;
+                    if (x < left - slop || x > left + width + slop ||
+                        y < top - slop || y > top + height + slop)
+                        return release(false, finger);
+                }
+                return Clutter.EVENT_STOP;
             case Clutter.EventType.TOUCH_END: return release(true, finger);
             }
             return Clutter.EVENT_STOP;
@@ -600,6 +619,7 @@ export default class PadKeys extends Extension {
 
     clearLayout() {
         this.body.destroy_all_children();
+        this.wordSlots = this.spellSlots = this.editTools = null;
         this.drawnLayout = this.words = this.barState = null;
         this.bar = this.spell = this.buttons = this.picker = null;
     }
@@ -701,6 +721,61 @@ export default class PadKeys extends Extension {
         return this.mode !== 'en' && !this.privateField && !this.numeric;
     }
 
+    // Keep edit controls and the hide key across candidate updates.
+    buildBar() {
+        const spacer = new St.Widget({x_expand: true});
+        const edits = new St.BoxLayout({style_class: 'pk-group'});
+        this.bar.add_child(spacer);
+        this.bar.add_child(edits);
+        this.editTools = [spacer, edits];
+        for (const [title, id] of [['全选', 'a'], ['复制', 'c'], ['粘贴', 'v'], ['撤销', 'z']]) {
+            if (this.width < 700 && (id === 'a' || id === 'z'))
+                continue;
+            edits.add_child(this.button(title, 'pk-tool', () => this.combo(id), false));
+        }
+        if (this.width >= 760) {
+            const arrows = new St.BoxLayout({style_class: 'pk-group'});
+            this.bar.add_child(arrows);
+            this.editTools.push(arrows);
+            for (const id of ['Left', 'Right'])
+                arrows.add_child(this.button(names[id], 'pk-tool pk-word', () => this.press(id), false));
+        }
+        const hide = this.button('', 'pk-tool pk-hide', () => this.dismiss(), false);
+        hide.set_child(new St.Icon({icon_name: 'go-down-symbolic', icon_size: 18}));
+        hide.accessible_name = '收起键盘';
+        this.bar.add_child(hide);
+    }
+
+    // Reuse only the visible page's slots. A slot never owns a stale
+    // selection callback or label once it is hidden.
+    syncTools(row, slots, items) {
+        for (let i = 0; i < items.length; i++) {
+            const [label, style, action, expand, choice] = items[i];
+            let button = slots[i];
+            if (!button) {
+                button = this.button(label, 'pk-tool ' + style, () => button._pkAction?.(), expand);
+                slots.push(button);
+                row.insert_child_at_index(button, i);
+            } else {
+                if (button.label !== label)
+                    button.label = label;
+                if (button.style_class !== 'pk-tool ' + style)
+                    button.style_class = 'pk-tool ' + style;
+                if (button.x_expand !== expand)
+                    button.x_expand = expand;
+                if (!button.visible)
+                    button.show();
+            }
+            button._pkAction = action;
+            button._pkChoice = choice;
+        }
+        for (let i = items.length; i < slots.length && slots[i].visible; i++) {
+            slots[i].hide();
+            slots[i]._pkAction = slots[i]._pkChoice = null;
+            slots[i].label = '';
+        }
+    }
+
     toolbar() {
         const im = panel();
         const local = this.code && this.chinese && this.drawnLayout === 'nine';
@@ -711,25 +786,28 @@ export default class PadKeys extends Extension {
             this.words = table;
             this.wordPage = 0;
         }
-        const state = JSON.stringify([this.width, this.mode, words, im?.cursor, this.code,
+        const state = JSON.stringify([this.width, this.mode, words, local ? null : im?.cursor, this.code,
             this.pins, this.breaks, this.spellPage]);
         if (state === this.barState)
             return;
         this.barState = state;
-        this.bar.destroy_all_children();
-        const tool = (label, style, fn, expand = false, bar = this.bar) => {
-            const button = this.button(label, 'pk-tool ' + style, fn, expand);
-            if (label === '⌄') {
-                button.set_child(new St.Icon({icon_name: 'go-down-symbolic', icon_size: 18}));
-                button.accessible_name = '收起键盘';
-            }
-            bar.add_child(button);
-        };
-        const group = () => {
-            const pill = new St.BoxLayout({style_class: 'pk-group'});
-            this.bar.add_child(pill);
-            return pill;
-        };
+        toggle(this.bar, 'pk-candidates', Boolean(local && words.length));
+        if (!this.editTools || this.barWidth !== this.width) {
+            this.barWidth = this.width;
+            this.bar.destroy_all_children();
+            this.spell?.destroy_all_children();
+            this.wordSlots = [];
+            this.spellSlots = [];
+            this.buildBar();
+        }
+        const editing = words.length === 0;
+        for (const control of this.editTools) {
+            if (control.visible !== editing)
+                control.visible = editing;
+        }
+        const items = [];
+        const tool = (label, style, action, expand = false, choice = null) =>
+            items.push([label, style, action, expand, choice]);
         if (words.length) {
             const unit = local ? Math.max(86, ...words.map(w => 24 + w.length * 20)) : 86;
             const limit = Math.max(1, Math.floor((this.width - 190) / unit));
@@ -742,7 +820,7 @@ export default class PadKeys extends Extension {
                         this.commitChoice(i);
                     else
                         im.selectCandidate(i);
-                }, true);
+                }, true, local ? table[i] : null);
             });
             for (const [title, direction] of [['‹', 'Up'], ['›', 'Down']])
                 tool(title, 'pk-word pk-page', () => {
@@ -757,24 +835,17 @@ export default class PadKeys extends Extension {
                         im.emit('LookupTablePage' + direction);
                     }
                 });
-        } else {
-            this.bar.add_child(new St.Widget({x_expand: true}));
-            const edits = group();
-            for (const [title, id] of [['全选', 'a'], ['复制', 'c'], ['粘贴', 'v'], ['撤销', 'z']]) {
-                if (this.width < 700 && (id === 'a' || id === 'z')) continue;
-                tool(title, '', () => this.combo(id), false, edits);
-            }
-            if (this.width >= 760) {
-                const arrows = group();
-                for (const id of ['Left', 'Right'])
-                    tool(names[id], 'pk-word', () => this.press(id), false, arrows);
-            }
         }
-        tool('⌄', 'pk-hide', () => this.dismiss());
-        if (!this.spell)
-            return;
-        this.spell.destroy_all_children();
-        const slot = (text, style, fn, expand = true) => tool(text, style, fn, expand, this.spell);
+        this.syncTools(this.bar, this.wordSlots, items);
+        if (this.spell) {
+            const spellings = [];
+            this.spellingTools((label, style, action, expand = true) =>
+                spellings.push([label, style, action, expand]));
+            this.syncTools(this.spell, this.spellSlots, spellings);
+        }
+    }
+
+    spellingTools(slot) {
         if (!this.code) {
             for (const id of ['!', ':', ';', '@', '-', '/', '(', ')'])
                 slot(id, '', () => this.press(id));
@@ -910,6 +981,8 @@ export default class PadKeys extends Extension {
                 return;
             }
         }
+        if (current())
+            this.history?.record(choice);
         this.clearCode();
         this.toolbar();
     }
@@ -924,7 +997,8 @@ export default class PadKeys extends Extension {
         }
         try {
             this.loadData();
-            const {choices, sounds} = this.decoder.query(code, this.pins, this.breaks);
+            this.history ??= new WordHistory();
+            const {choices, sounds} = this.decoder.query(code, this.pins, this.breaks, this.history.open());
             this.choices = choices;
             this.sounds = sounds;
         } catch (err) {

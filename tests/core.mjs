@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {open} from './open.mjs';
-import {encode, hasKeyboard} from '../extension/core.js';
+import {encode, Frequencies, hasKeyboard} from '../extension/core.js';
 import {layouts, shifted} from '../extension/layouts.js';
 
 const pad = `N: Name="OnePlus Pad 2 Pro Keyboard"
@@ -53,6 +53,29 @@ assert.ok(query('ni').choices.slice(0, 5).some(c => c.word === '你好'));
 assert.equal(decoder.query('99').choices[0].word, '谢谢');
 assert.ok(decoder.query('6442').choices.some(c => c.word === '你好'));
 assert.equal(decoder.query('57').choices[0].word, '就是');
+const freq = new Frequencies([null, ['bad', 6], ['坏', -1]]);
+assert.equal(freq.counts.size, 0);
+const prefer = () => decoder.query('943943', [], [], freq);
+const second = prefer().choices[1];
+assert.equal(second.word, '这些');
+assert.ok(freq.record(second));
+assert.equal(prefer().choices[0].word, '谢谢');
+assert.ok(freq.record(second));
+assert.equal(prefer().choices[0].word, '这些');
+assert.equal(prefer().sounds[0], 'zhe');
+assert.equal(decoder.query('943943', ['xie'], [], freq).choices[0].word, '谢谢');
+assert.equal(decoder.query('943943').choices[0].word, '谢谢');
+assert.equal(freq.record(decoder.query('6442').choices[0]), false);
+assert.equal(freq.record(decoder.query('946644866442674878326487248').choices[0]), false);
+assert.equal(freq.record({word: '12345', learnable: true}), false);
+assert.equal(freq.record({word: '一二三四五六七八九', learnable: true}), false);
+for (let i = 0; i < 512; i++)
+    freq.record({word: String.fromCodePoint(0x4e00 + i), learnable: true});
+assert.equal(freq.counts.size, 512);
+assert.equal(freq.counts.has('这些'), false);
+for (let i = 0; i < 100; i++)
+    freq.record(second);
+assert.ok(freq.counts.get('这些') <= 64 && freq.counts.size <= 512);
 for (const [code, sounds] of decoder.sounds) {
     for (const py of sounds) {
         const {choices} = decoder.query(code, [py]);

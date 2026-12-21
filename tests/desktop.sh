@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.."
 fonts=$HOME/.local/share/fonts
 export HOME=$(mktemp -d /tmp/pad-test.XXXXXX)
 echo "$HOME"
+export XDG_STATE_HOME=$HOME/.local/state
 export XDG_CONFIG_HOME=$HOME/.config XDG_DATA_HOME=$HOME/.local/share XDG_CACHE_HOME=$HOME/.cache XDG_RUNTIME_DIR=$HOME/run GSETTINGS_BACKEND=keyfile
 unset WAYLAND_DISPLAY DISPLAY DBUS_SESSION_BUS_ADDRESS XDG_SESSION_ID IBUS_ADDRESS
 export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME GIO_USE_VFS=local
@@ -91,7 +92,9 @@ test -f "$HOME/done"
 grep -q 'PKTEST language-roundtrip true' "$HOME/shell.log"
 if [[ ${T9_CHECK:-0} == 1 ]]; then
     grep -q 'PKTEST t9-pins true' "$HOME/shell.log"
-    grep -q '^ENTRY 你好中国谢谢Ab$' "$HOME/client.log"
+    grep -q 'PKTEST learned true' "$HOME/shell.log"
+    grep -q '^ENTRY 你好中国谢谢这些这些Ab$' "$HOME/client.log"
+    test "$(stat -c %a "$XDG_STATE_HOME/padkeys/frequent.json")" = 600
 else
     grep -q '^ENTRY 你好中国Ab$' "$HOME/client.log"
 fi

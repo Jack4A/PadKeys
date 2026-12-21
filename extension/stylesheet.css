@@ -117,6 +117,8 @@
 }
 .pk-compact .pk-key { margin: 3px; font-size: 20px; border-radius: 11px; }
 .pk-compact .pk-bar { spacing: 4px; }
+/* Let adjacent nine-key candidates share an edge, with no dead strip. */
+.pk-bar.pk-candidates { spacing: 0; padding: 0 4px; }
 .pk-compact .pk-fn, .pk-compact .pk-tool { font-size: 14px; padding: 0 7px; }
 .pk-compact .pk-full, .pk-compact .pk-full.pk-fn { font-size: 13px; padding: 0; margin: 2px; }
 .pk-compact .pk-word { font-size: 17px; }

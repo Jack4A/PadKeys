@@ -69,6 +69,54 @@ export class PageIndex {
 }
 
 const byCost = (a, b) => a.cost - b.cost;
+
+// Keep aggregate counts for short dictionary terms only. Never learn
+// generated sentences, unfinished completions or raw key sequences.
+const isTerm = word => typeof word === 'string' && /^\p{Script=Han}{1,8}$/u.test(word);
+
+export class Frequencies {
+    constructor(records = []) {
+        this.counts = new Map();
+        if (!Array.isArray(records))
+            return;
+        for (const row of records.slice(-512)) {
+            if (Array.isArray(row) && isTerm(row[0]) &&
+                Number.isInteger(row[1]) && row[1] > 0 && row[1] <= 64)
+                this.counts.set(row[0], row[1]);
+        }
+    }
+
+    record({word, learnable}) {
+        if (!learnable || !isTerm(word))
+            return false;
+        const count = this.counts.get(word) ?? 0;
+        // Age older preferences so a new favourite can overtake them.
+        if (count === 64) {
+            for (const [key, n] of this.counts) {
+                if (n === 1)
+                    this.counts.delete(key);
+                else
+                    this.counts.set(key, n >> 1);
+            }
+        }
+        this.counts.delete(word);
+        remember(this.counts, word, count === 64 ? 33 : count + 1, 512);
+        return true;
+    }
+
+    rank(choices) {
+        if (!this.counts.size)
+            return choices;
+        const score = item => item.learnable ? this.counts.get(item.word) ?? 0 : 0;
+        if (!choices.some(item => score(item) >= 2))
+            return choices;
+        // Keep Wanxiang order for ties and one-off selections. Pinned
+        // syllables can return a shared lookup array, so sort a copy.
+        const weight = item => Math.max(1, score(item));
+        return choices.slice().sort((a, b) => weight(b) - weight(a));
+    }
+}
+
 function ranked(options, limit) {
     const seen = new Set();
     const result = [];
@@ -112,7 +160,7 @@ export class Decoder {
             const end = block.indexOf('\n', pos);
             for (const entry of block.slice(pos + key.length, end).split(',')) {
                 const [cost, py, word] = entry.split(':');
-                items.push({cost: Number(cost), py, word});
+                items.push({cost: Number(cost), py, word, learnable: !code.endsWith('1')});
             }
         }
         return items.length > 48 ? items : remember(this.cache, code, items, 128);
@@ -153,13 +201,15 @@ export class Decoder {
         return {edges, fixed, complete};
     }
 
-    query(code, pins = [], breaks = []) {
+    query(code, pins = [], breaks = [], frequencies = null) {
         if (!/^[2-9]{1,32}$/.test(code))
             return {choices: [], sounds: []};
         const {edges, fixed, complete} = this.lattice(code, pins, breaks);
         const n = code.length;
-        if (pins.length === 1 && fixed === n)
-            return {choices: this.lookup('0' + pins[0]), sounds: []};
+        if (pins.length === 1 && fixed === n) {
+            const pinned = this.lookup('0' + pins[0]);
+            return {choices: frequencies?.rank(pinned) ?? pinned, sounds: []};
+        }
         const paths = Array.from({length: n + 1}, () => []);
         paths[0].push({word: '', py: '', cost: 0});
         const constrained = fixed || breaks.length;
@@ -185,6 +235,7 @@ export class Decoder {
                             word: head.word + item.word,
                             py: head.py ? head.py + ' ' + item.py : item.py,
                             cost: head.cost + item.cost + penalty,
+                            learnable: i === 0 && !penalty,
                         });
                     }
                     if (++used >= (i === 0 && end === n ? 48 : 6))
@@ -214,7 +265,8 @@ export class Decoder {
                 for (const item of this.lookup(code + '1'))
                     paths[n].push({...item, cost: item.cost + 85});
         }
-        const choices = ranked(paths[n], 36);
+        const base = ranked(paths[n], 36);
+        const choices = frequencies?.rank(base) ?? base;
         const sounds = edges[fixed].flatMap(edge => edge.sounds);
         const order = new Map();
         for (const choice of choices) {

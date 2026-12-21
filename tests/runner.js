@@ -87,6 +87,48 @@ async function runTest(ext) {
         await tap(['clear']);
         await tap(['t9', 't9', 'space']);
         log('t9-pins', !ext.code && !ext.pins.length && !ext.breaks.length);
+        // During a tap the row may refresh or the finger may drift across
+        // its edge. A different word or a deliberate slide must cancel.
+        for (const test of ['slide', 'changed', 'refresh', 'drift']) {
+            ext.digits('943943');
+            await sleep(100);
+            const candidate = ext.bar.get_child_at_index(1);
+            if (candidate.label !== '这些')
+                throw new Error('Unexpected second choice in ' + test);
+            const [x, y] = candidate.get_transformed_position();
+            const mid = x + candidate.width / 2;
+            touch.notify_touch_down(GLib.get_monotonic_time(), 0, mid, y + 3);
+            await sleep(40);
+            if (test === 'changed') {
+                ext.digits('64426');
+            } else if (test === 'refresh') {
+                ext.barState = null;
+                ext.toolbar();
+                if (ext.bar.get_child_at_index(1) !== candidate)
+                    throw new Error('Replaced the active candidate button');
+            } else {
+                touch.notify_touch_motion(GLib.get_monotonic_time(), 0, mid, y - (test === 'slide' ? 36 : 4));
+            }
+            await sleep(35);
+            up();
+            await sleep(160);
+            const cancel = test === 'changed' || test === 'slide';
+            if (!!ext.code !== cancel)
+                throw new Error('Unexpected candidate tap result in ' + test);
+            if (cancel)
+                ext.press('clear');
+        }
+        ext.dropData();
+        await sleep(250);
+        if (ext.history.frequencies)
+            throw new Error('Retained word history after closing');
+        ext.digits('943943');
+        const counts = ext.history.frequencies.counts;
+        if (ext.choices[0].word !== '这些' || counts.get('这些') !== 2 ||
+            counts.get('中国') !== 1 || counts.get('谢谢') !== 1 || counts.size !== 3)
+            throw new Error('Wrong selection history or ranking');
+        ext.press('clear');
+        log('learned', true);
     }
     await tap(['t6', 't4']);
     await poke(ext.buttons.get('globe'));
