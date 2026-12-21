@@ -1,0 +1,105 @@
+
+
+async function runTest(ext) {
+    ext.detect = () => false;
+    ext.nextScan = 0;
+    const sleep = ms => new Promise(resolve => later(ms, resolve));
+    const log = (...args) => console.log('PKTEST', ...args);
+    const capture = async name => {
+        const file = Gio.File.new_for_path(GLib.get_home_dir() + '/' + name + '.png');
+        const stream = file.create(Gio.FileCreateFlags.NONE, null);
+        const m = Main.layoutManager.keyboardMonitor;
+        const h = ext.kb.height;
+        await new Shell.Screenshot().screenshot_area(0, Math.round(m.height - h - 6),
+            m.width, Math.round(h + 6), stream);
+        stream.close(null);
+    };
+    const seat = global.stage.context.get_backend().get_default_seat();
+    const touch = seat.create_virtual_device(Clutter.InputDeviceType.TOUCHSCREEN_DEVICE);
+    const down = (button, slot = 0) => {
+        const [x, y] = button.get_transformed_position();
+        const [w, h] = button.get_transformed_size();
+        touch.notify_touch_down(GLib.get_monotonic_time(), slot, x + w / 2, y + h / 2);
+    };
+    const up = (slot = 0) => touch.notify_touch_up(GLib.get_monotonic_time(), slot);
+    const poke = async (button, slot = 0) => {
+        down(button, slot);
+        await sleep(55);
+        up(slot);
+        await sleep(85);
+    };
+    const tap = async keys => {
+        for (const id of keys) {
+            await poke(ext.buttons.get(id));
+        }
+        await sleep(300);
+        log('tap', keys, panel()?.showLookupTable, panel()?.table?.slice(0, 4));
+    };
+    await sleep(1400);
+    Main.overview.hide();
+    await sleep(2100);
+    log('initial', ext.external, ext.kb.visible, ext.hardware, ext.mode, !!Main.inputMethod.currentFocus, !!ext.decoder, global.display.focus_window?.title, !!Main.inputMethod._context);
+    if (!ext.kb.visible) throw new Error('keyboard did not open automatically');
+    await sleep(400);
+    await tap('nihao');
+    await capture('abc');
+    await tap(['space']);
+    await poke(ext.switches.get_child_at_index(1));
+    await tap(['t9','t4','t6','t6','t4','t4','t8','t6']);
+    await capture('nine');
+    await poke(ext.bar.get_child_at_index(1));
+    await sleep(360);
+    await poke(ext.switches.get_child_at_index(2));
+    await tap(['lang','Shift','a','b','c','BackSpace']);
+    await capture('full');
+    await tap(['Ctrl','a','x']);
+    down(ext.buttons.get('Ctrl_R'));
+    await sleep(1400);
+    log('right-held', ext.held.has('Ctrl_R'));
+    up();
+    await sleep(180);
+    log('right-released', !ext.held.has('Ctrl_R') && !ext.keys.has('Ctrl_R'));
+    await tap(['b']);
+    down(ext.buttons.get('Ctrl'));
+    await sleep(450);
+    await poke(ext.buttons.get('a'), 1);
+    await sleep(150);
+    log('left-held', ext.held.has('Ctrl'));
+    up();
+    await sleep(90);
+    await tap(['y']);
+    down(ext.buttons.get('Ctrl_R'));
+    await sleep(400);
+    ext.detect = () => true;
+    ext.nextScan = 0;
+    await sleep(450);
+    log('plugged', ext.kb.visible);
+    log('cleared', ext.keyCounts.size === 0 && ext.held.size === 0);
+    up();
+    ext.detect = () => false;
+    ext.nextScan = 0;
+    await sleep(450);
+    log('removed', ext.kb.visible);
+    await poke(ext.bar.get_last_child());
+    await sleep(350);
+    log('manual-hide', ext.kb.visible);
+    await poke(ext.indicator);
+    await sleep(350);
+    log('manual-show', ext.kb.visible);
+    if (ext.buttons.has('Ctrl_R')) {
+        down(ext.buttons.get('Ctrl_R'));
+        await sleep(420);
+        if (!ext.held.has('Ctrl_R')) throw new Error('missing press before focus change');
+        GLib.file_set_contents(GLib.get_home_dir() + '/switch-window', 'switch');
+        await sleep(700);
+        log('focus-release', global.display.focus_window?.title === 'PadKeys focus test' &&
+            !ext.held.size && !ext.keyCounts.size);
+        up();
+    }
+    // Let Mutter dispatch the queued touch-up before disposing the test device.
+    await sleep(350);
+    touch.run_dispose();
+    await Main.extensionManager._callExtensionDisable(ext.uuid);
+    log('disabled', !!Main.keyboard.keyboardActor);
+    GLib.file_set_contents(GLib.get_home_dir() + '/done', 'done');
+}

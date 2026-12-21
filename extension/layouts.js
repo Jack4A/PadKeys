@@ -1,0 +1,47 @@
+// Each key has an identifier and an optional relative width.
+const chars = s => Array.from(s);
+export const groups = ['', '', 'abc', 'def', 'ghi', 'jkl', 'mno', 'pqrs', 'tuv', 'wxyz'];
+export const layouts = {
+    abc: [
+        chars('qwertyuiop'),
+        [[null, .5], ...chars('asdfghjkl'), [null, .5]],
+        [['Shift', 1.5], ...chars('zxcvbnm'), ['BackSpace', 1.5]],
+        [['123', 1.3], ['lang', 1.2], ',', ['space', 4], '.', ['Return', 1.5]],
+    ],
+    nine: [
+        [',', 'sep', 't2', 't3', 'BackSpace'],
+        ['.', 't4', 't5', 't6', 'clear'],
+        ['?', 't7', 't8', 't9', 'Return'],
+        ['123', 'lang', ['space', 2], '0'],
+    ],
+    symbols: [
+        chars('1234567890'),
+        chars('@#$%&*-+()'),
+        [...chars('!?/:;"\'='), ['BackSpace', 2]],
+        ['back', 'more', ',', ['space', 5], '.', 'Return'],
+    ],
+    more: [
+        chars('1234567890'),
+        chars('~`^_[]{}<>'),
+        [...chars('\\|@#$%&*'), ['BackSpace', 2]],
+        ['back', '123', ',', ['space', 5], '.', 'Return'],
+    ],
+    full: [
+        ['Escape', ...Array.from({length: 12}, (_, i) => 'F' + (i + 1)), 'Delete', 'Insert'],
+        [...chars('`1234567890-='), ['BackSpace', 2]],
+        [['Tab', 1.5], ...chars('qwertyuiop[]'), ['\\', 1.5]],
+        [['Caps', 1.8], ...chars("asdfghjkl;'"), ['Return', 2.2]],
+        [['Shift', 2], ...chars('zxcvbnm,./'), 'Home', 'Up', 'Page_Up'],
+        [['Ctrl', 1.4], 'Super', 'Alt', ['lang', 1.3], ['space', 3.8], ['Ctrl_R', 1.5],
+            'End', 'Left', 'Down', 'Right', 'Page_Down'],
+    ],
+};
+export const shifted = Object.fromEntries(
+    chars("`1234567890-=[]\\;',./").map((c, i) => [c, '~!@#$%^&*()_+{}|:"<>?'[i]]));
+export const names = {
+    Ctrl: '左 Ctrl', Ctrl_R: '右 Ctrl',
+    lang: '中 / 英', Return: '回车', BackSpace: '⌫', Escape: 'Esc', Delete: 'Del',
+    Left: '←', Right: '→', Up: '↑', Down: '↓', Page_Up: 'PgUp', Page_Down: 'PgDn',
+    space: '空格', Shift: '⇧', Super: 'Super', Insert: 'Ins', more: '#+=',
+    sep: '1   分词', clear: '清空', back: '返回',
+};

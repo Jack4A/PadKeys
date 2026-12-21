@@ -1,0 +1,879 @@
+import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Shell from 'gi://Shell';
+import St from 'gi://St';
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
+import {Decoder, hasKeyboard} from './core.js';
+import {groups, layouts, names, shifted} from './layouts.js';
+
+const mods = {Ctrl: Clutter.KEY_Control_L, Ctrl_R: Clutter.KEY_Control_R, Alt: Clutter.KEY_Alt_L,
+    Shift: Clutter.KEY_Shift_L, Super: Clutter.KEY_Super_L};
+const tabs = {abc: '26 键', nine: '九键', full: '全键盘'};
+const P = Clutter.InputContentPurpose;
+const repeatable = ['BackSpace', 'Left', 'Right', 'Up', 'Down', 'Delete'];
+const later = (ms, fn) => GLib.timeout_add_once(GLib.PRIORITY_DEFAULT, ms, fn);
+const cancel = id => { if (id) GLib.Source.remove(id); return 0; };
+const read = file => new TextDecoder().decode(GLib.file_get_contents(file)[1]);
+const panel = () => Main.panel.statusArea.kimpanel?.kimpanel;
+function toggle(actor, name, enabled) {
+    if (enabled)
+        actor.add_style_class_name(name);
+    else
+        actor.remove_style_class_name(name);
+}
+
+export default class PadKeys extends Extension {
+    enable() {
+        this.active = true;
+        this.settings = Main.keyboard._a11yApplicationsSettings;
+        this.saved = this.settings.get_boolean;
+        // Keep the native controller alive across touch/mouse changes. This
+        // overrides only the manager's local read, without writing to dconf.
+        this.settings.get_boolean = key => key === 'screen-keyboard-enabled' ||
+            this.saved.call(this.settings, key);
+        Main.keyboard._syncEnabled();
+        this.kb = Main.keyboard.keyboardActor;
+        this.device = this.kb._keyboardController;
+        this.store = GLib.build_filenamev([GLib.get_user_config_dir(), 'padkeys-layout']);
+        this.layout = 'abc';
+        try {
+            const layout = read(this.store).trim();
+            if (Object.hasOwn(tabs, layout))
+                this.layout = layout;
+        } catch { /* first use */ }
+        this.mode = 'zh';
+        this.keys = new Set();
+        this.held = new Map();
+        this.keyCounts = new Map();
+        this.switching = false;
+        this.lastPanel = null;
+        this.reset();
+        this.external = this.secret = false;
+        this.hardware = this.detect();
+        this.forced = false;
+        this.nativeFocus = Main.inputMethod.currentFocus;
+        this.kb._aspectContainer.hide();
+        this.kb._suggestions.hide();
+        this.kb.add_style_class_name('padkeys');
+        this.appearance = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+        const theme = () => {
+            toggle(this.kb, 'pk-dark', this.appearance.get_string('color-scheme') === 'prefer-dark');
+        };
+        this.appearance.connectObject('changed::color-scheme', theme, this);
+        theme();
+        this.body = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true, y_expand: true, style_class: 'pk-body'});
+        this.kb.add_child(this.body);
+
+        const kb = this.kb;
+        this.original = {};
+        const patch = (key, fn) => {
+            this.original[key] = kb[key];
+            kb[key] = fn;
+        };
+        patch('open', immediate => {
+            if (this.hardware && !this.forced)
+                return;
+            this.original.open.call(kb, immediate);
+        });
+        patch('gestureProgress', delta => {
+            if (!this.hardware)
+                this.original.gestureProgress.call(kb, delta);
+        });
+        patch('gestureActivate', () => {
+            if (!this.hardware)
+                this.original.gestureActivate.call(kb);
+        });
+        patch('_relayout', () => this.size());
+        patch('addSuggestion', () => {});
+        patch('setSuggestionsVisible', () => {});
+        patch('_animateShowComplete', () => {
+            this.original._animateShowComplete.call(kb);
+            if (kb.visible)
+                this.reserve(true);
+        });
+        patch('_animateHide', () => {
+            this.reserve(false);
+            this.original._animateHide.call(kb);
+        });
+        this.indicator = new PanelMenu.Button(0, '平板键盘', true);
+        this.indicator.add_child(new St.Icon({icon_name: 'input-keyboard-symbolic',
+            style_class: 'system-status-icon'}));
+        Main.panel.addToStatusArea(this.uuid, this.indicator);
+        this.bind(this.indicator, () => {
+            if (kb.visible)
+                this.dismiss();
+            else {
+                this.forced = true;
+                this.show();
+            }
+        });
+        kb.connectObject('visibility-changed', () => {
+            this.glass(kb.visible);
+            this.mirror(kb.visible);
+            if (kb.visible) {
+                this.modeUpdate();
+                this.draw();
+            } else {
+                this.forced = false;
+                this.reset();
+            }
+        }, this);
+        kb._focusTracker.connectObject('focus-changed', (_tracker, focused) => {
+            if (Main.inputMethod.currentFocus || global.stage.key_focus instanceof Clutter.Text)
+                return;
+            this.external = focused;
+            if (focused && !this.hardware)
+                this.show();
+            else if (!focused)
+                kb.close();
+        }, this);
+        this.device.connectObject('purpose-changed', () => {
+            this.reset();
+        }, this);
+        global.display.connectObject('notify::focus-window', () => {
+            this.reset();
+            this.forced = false;
+            this.external = this.secret = false;
+            if (kb.visible && !Main.inputMethod.currentFocus)
+                kb.close();
+        }, this);
+        Main.layoutManager.connectObject('monitors-changed', () => this.size(), this);
+        this.draw();
+        if (this.hardware)
+            kb.close(true);
+        else if (this.nativeFocus || global.stage.key_focus instanceof Clutter.Text)
+            this.show();
+        if (kb.visible) {
+            this.reserve(true);
+            this.glass(true);
+            this.mirror(true);
+        }
+        this.watch = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => {
+            this.tick();
+            return GLib.SOURCE_CONTINUE;
+        });
+        this.loadData();
+        this.watchFocus();
+    }
+
+    glass(visible) {
+        const kb = this.kb;
+        // Avoid a second blur pass on systems already running Blur My Shell.
+        const need = visible && !kb.has_style_class_name('bms-keyboard-surface');
+        if (need && !this.blur) {
+            const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+            this.blur = new Shell.BlurEffect({mode: Shell.BlurMode.BACKGROUND,
+                radius: 32 * scale, brightness: 1});
+            kb.add_effect_with_name('padkeys-glass', this.blur);
+        } else if (!need && this.blur) {
+            kb.remove_effect(this.blur);
+            this.blur = null;
+        }
+    }
+
+    // Some GTK, Qt and XWayland applications talk to Fcitx directly. Query
+    // accessibility roles off the Shell thread, never the text of a field.
+    watchFocus() {
+        try {
+            const proc = Gio.Subprocess.new(['/usr/bin/python3',
+                this.dir.get_child('focus.py').get_path()], Gio.SubprocessFlags.STDOUT_PIPE);
+            this.helper = proc;
+            const input = new Gio.DataInputStream({base_stream: proc.get_stdout_pipe()});
+            const readNext = () => input.read_line_async(GLib.PRIORITY_DEFAULT, null, (obj, res) => {
+                const [state] = obj.read_line_finish_utf8(res);
+                if (!state || this.helper !== proc)
+                    return;
+                readNext();
+                if (Main.inputMethod.currentFocus || global.stage.key_focus instanceof Clutter.Text)
+                    return;
+                this.external = state !== 'off';
+                this.secret = state === 'private';
+                if (!this.external) {
+                    if (!this.forced)
+                        this.kb.close();
+                    return;
+                }
+                if (global.display.focus_window && !this.hardware) {
+                    this.reset();
+                    this.show();
+                }
+            });
+            readNext();
+        } catch (e) {
+            console.warn('PadKeys: 无法获取辅助功能焦点', e);
+        }
+    }
+
+    // Mirror Kimpanel candidates in the keyboard. Restore the system popup
+    // whenever the virtual keyboard goes away or Kimpanel is reloaded.
+    mirror(on) {
+        const next = on ? panel()?.inputpanel : null;
+        if (this.lastPanel === next)
+            return;
+        const old = this.lastPanel;
+        this.lastPanel = next;
+        if (old) {
+            delete old.show;
+            if (old.panel && old.visible)
+                old.show();
+        }
+        if (next) {
+            const show = next.show;
+            next.show = () => {
+                const im = next.kimpanel;
+                if (im?.showLookupTable && !im.showAux && !im.showPreedit && !this.privateField)
+                    next.hide();
+                else
+                    show.call(next);
+                this.toolbar();
+            };
+            if (next.visible)
+                next.show();
+        }
+    }
+
+    loadData() {
+        const file = this.dir.get_child('t9.idx');
+        file.load_contents_async(null, (obj, res) => {
+            try {
+                const [, bytes] = obj.load_contents_finish(res);
+                if (this.active)
+                    this.decoder = new Decoder(new TextDecoder().decode(bytes));
+            } catch (err) {
+                console.error('PadKeys: 无法加载九键词库', err);
+            }
+        });
+    }
+
+    detect() {
+        try {
+            return hasKeyboard(read('/proc/bus/input/devices'));
+        } catch {
+            return this.hardware ?? false;
+        }
+    }
+
+    tick() {
+        const now = GLib.get_monotonic_time();
+        if (!this.nextScan || now >= this.nextScan) {
+            this.nextScan = now + 900000;
+            const hw = this.detect();
+            if (hw !== this.hardware) {
+                this.hardware = hw;
+                this.forced = false;
+                if (hw)
+                    this.dismiss();
+                else if (this.external || Main.inputMethod.currentFocus || global.stage.key_focus instanceof Clutter.Text)
+                    this.show();
+            }
+            if (this.kb.visible) {
+                this.mirror(true);
+                this.modeUpdate();
+            }
+        }
+        const focus = Main.inputMethod.currentFocus;
+        if (focus !== this.nativeFocus) {
+            this.nativeFocus = focus;
+            this.reset();
+            if (focus && !this.hardware)
+                this.show();
+        }
+        if (this.kb.visible)
+            this.toolbar();
+    }
+
+    show() {
+        Main.layoutManager.keyboardIndex = Main.layoutManager.focusIndex;
+        this.kb.open(true);
+    }
+
+    dismiss() {
+        this.forced = false;
+        this.kb.close(true);
+    }
+
+    reserve(on) {
+        if (Boolean(this.reserved) === on)
+            return;
+        Main.layoutManager.untrackChrome(this.kb);
+        Main.layoutManager.trackChrome(this.kb, {affectsStruts: on});
+        this.reserved = on;
+    }
+
+    size() {
+        const m = Main.layoutManager.keyboardMonitor;
+        if (!m)
+            return;
+        const full = this.layout === 'full';
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const w = m.width / scale;
+        const h = m.height / scale;
+        const ratio = (w > h ? .385 : .295) + (full ? .075 : 0);
+        const height = Math.round(Math.min(h * .51,
+            Math.max(full ? 342 : 280, Math.min(h * ratio, full ? 540 : 456))) * scale);
+        this.kb.set_size(m.width, height);
+        if (this.kb.visible && this.kb._keyboardHeightNotifyId)
+            this.kb.translation_y = -height;
+        toggle(this.body, 'pk-compact', w < 970 || h < 720);
+        this.width = w;
+        if (this.bar)
+            this.bar.height = Math.round(Math.min(48, height / scale / 7) * scale);
+        if (this.spell)
+            this.spell.height = Math.round(Math.min(41, height / scale / 8) * scale);
+    }
+
+    get numeric() {
+        return [P.PHONE, P.NUMBER, P.DIGITS, P.PIN].includes(Main.inputMethod.content_purpose);
+    }
+
+    get privateField() {
+        const hints = Clutter.InputContentHintFlags;
+        return (this.secret && !Main.inputMethod.currentFocus) || [P.PASSWORD, P.PIN].includes(Main.inputMethod.content_purpose) ||
+            Boolean(Main.inputMethod.content_hints & (hints.HIDDEN_TEXT | hints.SENSITIVE_DATA));
+    }
+
+    modeUpdate(set = null) {
+        if (this.switching && !set)
+            return;
+        const ticket = this.ticket = (this.ticket ?? 0) + 1;
+        this.switching = Boolean(set);
+        Gio.DBus.session.call('org.wowtype.Input', '/org/wowtype/Input', 'org.wowtype.Input1',
+            set ? 'SetMode' : 'Mode', set ? new GLib.Variant('(s)', [set]) : null,
+            null, Gio.DBusCallFlags.NO_AUTO_START, 1000, null, (bus, res) => {
+                let mode = 'en';
+                try {
+                    [mode] = bus.call_finish(res).deepUnpack();
+                } catch {
+                    if (this.active && set)
+                        Main.notify('平板键盘', '未连接到 WowType，请检查 Fcitx 5。');
+                }
+                if (!this.active || ticket !== this.ticket)
+                    return;
+                this.switching = false;
+                if (this.mode !== mode) {
+                    this.mode = mode;
+                    this.reset();
+                }
+            });
+    }
+
+    reset() {
+        this.releaseAll();
+        this.stopRepeat();
+        this.clearCode();
+        this.keys.clear();
+        this.caps = false;
+        this.page = null;
+        this.englishTimer = cancel(this.englishTimer);
+        this.pending = '';
+        this.barState = null;
+        if (this.body && this.kb.visible)
+            this.draw();
+    }
+
+    clearCode() {
+        this.code = '';
+        this.spellings = [];
+        this.selected = 0;
+        this.sent = '';
+        this.spellPage = 0;
+    }
+
+    stopRepeat() {
+        this.repeat = cancel(this.repeat);
+    }
+
+    // A shortcut and a finger may both own the same modifier. Only the
+    // final release should lift it on the Mutter virtual keyboard.
+    keyDown(value) {
+        const count = this.keyCounts.get(value) ?? 0;
+        if (!count)
+            this.device.keyvalPress(value);
+        this.keyCounts.set(value, count + 1);
+    }
+
+    keyUp(value) {
+        const count = this.keyCounts.get(value);
+        if (count > 1) {
+            this.keyCounts.set(value, count - 1);
+        } else if (count === 1) {
+            this.keyCounts.delete(value);
+            this.device.keyvalRelease(value);
+        }
+    }
+
+    hold(id) {
+        if (this.held.has(id) || this.switching)
+            return;
+        const control = id === 'Ctrl' || id === 'Ctrl_R';
+        const left = this.held.get('Ctrl');
+        if (left)
+            left.used = true;
+        const values = control ? [mods[id]] : this.chord(id, this.consumeModifiers(id));
+        this.held.set(id, {values, start: GLib.get_monotonic_time(), used: this.held.size > 0});
+        for (const value of values)
+            this.keyDown(value);
+        this.labels();
+    }
+
+    lift(id, completed) {
+        const held = this.held.get(id);
+        if (!held)
+            return;
+        this.held.delete(id);
+        for (const value of held.values.reverse())
+            this.keyUp(value);
+        // Only the left key offers one-shot shortcuts. Control_R is a
+        // dedicated physical-style key, including short taps for WowType.
+        if (completed && id === 'Ctrl' && !held.used &&
+            GLib.get_monotonic_time() - held.start < 350000)
+            this.press('Ctrl');
+        else if (completed)
+            this.labels();
+    }
+
+    releaseAll() {
+        for (const id of [...this.held.keys()].reverse())
+            this.lift(id, false);
+    }
+
+    // Accept touch events directly, so a tap never takes keyboard focus.
+    bind(actor, fn, repeat = false, holdId = null) {
+        let down = false;
+        let slot = null;
+        const press = (finger = null) => {
+            if (down)
+                return Clutter.EVENT_STOP;
+            slot = finger;
+            down = true;
+            actor.add_style_pseudo_class('active');
+            if (holdId) {
+                this.hold(holdId);
+            } else if (repeat) {
+                this.stopRepeat();
+                fn();
+                this.repeat = later(420, () => {
+                    this.repeat = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 72, () => {
+                        fn();
+                        return GLib.SOURCE_CONTINUE;
+                    });
+                });
+            }
+            return Clutter.EVENT_STOP;
+        };
+        const release = (ok, finger = null) => {
+            if (!down || slot !== finger)
+                return Clutter.EVENT_STOP;
+            if (repeat)
+                this.stopRepeat();
+            actor.remove_style_pseudo_class('active');
+            actor.set_hover(false);
+            down = false;
+            if (holdId) {
+                this.lift(holdId, ok);
+                if (!ok)
+                    toggle(actor, 'pk-on', this.keys.has(holdId));
+            } else if (ok && !repeat) {
+                fn();
+            }
+            return Clutter.EVENT_STOP;
+        };
+        actor.connect('button-press-event', () => press());
+        actor.connect('button-release-event', () => release(true));
+        actor.connect('leave-event', (_a, event) => {
+            release(false, event.get_event_sequence()?.get_slot() ?? null);
+            return Clutter.EVENT_PROPAGATE;
+        });
+        actor.connect('touch-event', (_a, event) => {
+            const finger = event.get_event_sequence().get_slot();
+            switch (event.type()) {
+            case Clutter.EventType.TOUCH_BEGIN: return press(finger);
+            case Clutter.EventType.TOUCH_CANCEL: return release(false, finger);
+            case Clutter.EventType.TOUCH_END: return release(true, finger);
+            }
+            return Clutter.EVENT_STOP;
+        });
+    }
+
+    button(label, style, fn, expand = true, repeat = false, holdId = null) {
+        const button = new St.Button({label, style_class: style, can_focus: false,
+            reactive: true, x_expand: expand, y_expand: true,
+            x_align: Clutter.ActorAlign.FILL, y_align: Clutter.ActorAlign.FILL});
+        this.bind(button, fn, repeat, holdId);
+        return button;
+    }
+
+    draw() {
+        this.releaseAll();
+        this.stopRepeat();
+        this.body.destroy_all_children();
+        this.barState = null;
+        this.bar = new St.BoxLayout({style_class: 'pk-bar', y_expand: false});
+        this.body.add_child(this.bar);
+        this.spell = null;
+        const layout = this.page ?? (this.numeric ? 'symbols' :
+            this.privateField && this.layout === 'nine' ? 'abc' : this.layout);
+        if (layout === 'nine') {
+            this.spell = new St.BoxLayout({style_class: 'pk-bar pk-spell', y_expand: false});
+            this.body.add_child(this.spell);
+        }
+        const grid = new Clutter.GridLayout({column_homogeneous: true, row_homogeneous: true});
+        const holder = new St.Widget({layout_manager: grid, x_expand: true, y_expand: true});
+        this.body.add_child(holder);
+        this.buttons = new Map();
+        layouts[layout].forEach((row, y) => {
+            let x = 0;
+            for (const item of row) {
+                const [id, units] = Array.isArray(item) ? item : [item, 1];
+                const span = Math.round(units * 10);
+                if (id) {
+                    const t9 = /^t[2-9]$/.test(id);
+                    let style = 'pk-key';
+                    if (layout === 'full') style += ' pk-full';
+                    if (t9) style += ' pk-nine';
+                    else if (id === 'Return') style += ' pk-enter';
+                    else if (id === 'space') style += ' pk-wide';
+                    else if (id.length > 1) style += ' pk-fn';
+                    if (['Shift', 'BackSpace'].includes(id)) style += ' pk-glyph';
+                    const physical = layout === 'full' &&
+                        !['Shift', 'Super', 'Alt', 'Caps', 'lang'].includes(id);
+                    const button = this.button('', style, () => this.press(id), true,
+                        !physical && repeatable.includes(id), physical ? id : null);
+                    this.buttons.set(id, button);
+                    grid.attach(button, x, y, span, 1);
+                }
+                x += span;
+            }
+        });
+        this.size();
+        this.labels();
+        this.toolbar();
+    }
+
+    labels() {
+        const shift = this.keys.has('Shift');
+        for (const [id, button] of this.buttons) {
+            let label = names[id] ?? id;
+            if (/^[a-z]$/.test(id))
+                label = shift !== this.caps ? id.toUpperCase() : id;
+            else if (shift && shifted[id])
+                label = shifted[id];
+            else if (/^t[2-9]$/.test(id))
+                label = id[1] + '   ' + groups[Number(id[1])].toUpperCase();
+            else if (id === 'lang')
+                label = this.chinese ? '中 / 英' : '英 / 中';
+            else if (id === 'space')
+                label = this.layout === 'full' ? '空格' : this.chinese ? '拼音' : '空格';
+            else if (id === 'sep' && !this.chinese)
+                label = '1';
+            else if (id === 'clear' && !this.chinese)
+                label = '⇧';
+            else if (this.chinese && !this.page && this.layout !== 'full')
+                label = ({',': '，', '.': '。', '?': '？'})[id] ?? label;
+            const icon = {Shift: 'shift', BackSpace: 'delete'}[id];
+            if (icon) {
+                if (!(button.get_child() instanceof St.Icon)) {
+                    button.set_child(new St.Icon({icon_name: 'osk-' + icon + '-symbolic',
+                        icon_size: this.layout === 'full' ? 18 : 23}));
+                    button.accessible_name = id;
+                }
+            } else {
+                button.label = label;
+            }
+            toggle(button, 'pk-on', this.keys.has(id) || this.held.has(id) || (id === 'Caps' && this.caps));
+        }
+    }
+
+    get chinese() {
+        return this.mode !== 'en' && !this.privateField && !this.numeric;
+    }
+
+    toolbar() {
+        const im = panel();
+        const words = !this.privateField && im?.showLookupTable ? im.table : [];
+        if (this.words !== im?.table) {
+            this.words = im?.table;
+            this.wordPage = 0;
+        }
+        const state = JSON.stringify([this.width, this.mode, words, im?.cursor, this.code,
+            this.selected, this.spellPage, this.pending, this.sent]);
+        if (state === this.barState)
+            return;
+        this.barState = state;
+        this.bar.destroy_all_children();
+        const tool = (label, style, fn, expand = false, bar = this.bar) => {
+            const button = this.button(label, 'pk-tool ' + style, fn, expand);
+            if (label === '⌄') {
+                button.set_child(new St.Icon({icon_name: 'go-down-symbolic', icon_size: 18}));
+                button.accessible_name = '收起键盘';
+            }
+            bar.add_child(button);
+        };
+        const group = () => {
+            const pill = new St.BoxLayout({style_class: 'pk-group'});
+            this.bar.add_child(pill);
+            return pill;
+        };
+        this.switches = group();
+        for (const [id, title] of Object.entries(tabs)) {
+            tool(title, 'pk-tab' + (this.layout === id ? ' pk-on' : ''), () => {
+                this.finishEnglish();
+                this.clearCode();
+                this.keys.clear();
+                this.page = null;
+                this.layout = id;
+                try { GLib.file_set_contents(this.store, id); } catch (e) { console.warn(e); }
+                this.draw();
+            }, false, this.switches);
+        }
+        if (words.length) {
+            const limit = Math.max(2, Math.floor((this.width - 400) / 86));
+            const page = this.wordPage ?? 0;
+            const start = page * limit < words.length ? page * limit : 0;
+            words.slice(start, start + limit).forEach((word, offset) => {
+                const i = start + offset;
+                tool(word, 'pk-word' + (i === Math.max(0, im.cursor) ? ' pk-first' : ''), () => {
+                    this.clearCode();
+                    im.selectCandidate(i);
+                }, true);
+            });
+            for (const [title, direction] of [['‹', 'Up'], ['›', 'Down']])
+                tool(title, 'pk-word pk-page', () => {
+                    const step = direction === 'Up' ? -1 : 1;
+                    const target = Math.floor(start / limit) + step;
+                    if (target >= 0 && target * limit < words.length) {
+                        this.wordPage = target;
+                        this.barState = null;
+                        this.toolbar();
+                    } else {
+                        this.wordPage = 0;
+                        im.emit('LookupTablePage' + direction);
+                    }
+                });
+        } else {
+            this.bar.add_child(new St.Widget({x_expand: true}));
+            const edits = group();
+            for (const [title, id] of [['全选', 'a'], ['复制', 'c'], ['粘贴', 'v'], ['撤销', 'z']]) {
+                if (this.width < 700 && (id === 'a' || id === 'z')) continue;
+                tool(title, '', () => this.combo(id), false, edits);
+            }
+            if (this.width >= 760) {
+                const arrows = group();
+                for (const id of ['Left', 'Right'])
+                    tool(names[id], 'pk-word', () => this.press(id), false, arrows);
+            }
+        }
+        tool('⌄', 'pk-hide', () => this.dismiss());
+        if (!this.spell)
+            return;
+        this.spell.destroy_all_children();
+        const slot = (text, style, fn, expand = true) => tool(text, style, fn, expand, this.spell);
+        if (!this.code) {
+            slot(this.chinese ? '九键拼音' : (this.privateField ? '英文' : this.pending || '英文连按'), 'pk-first', () => this.finishEnglish(), false);
+            for (const id of ['!', ':', ';', '@', '-', '/', '(', ')'])
+                slot(id, '', () => this.press(id));
+            return;
+        }
+        slot(this.code.slice(-16), 'pk-code', () => {}, false);
+        const n = Math.max(2, Math.min(6, Math.floor((this.width - 215) / (90 + this.code.length * 5))));
+        const start = n * this.spellPage;
+        this.spellings.slice(start, start + n).forEach((s, i) =>
+            slot(s, i + start === this.selected ? 'pk-on' : '', () => this.choose(i + start)));
+        if (this.spellings.length > n)
+            slot('换一组', '', () => {
+                this.spellPage = (this.spellPage + 1) % Math.ceil(this.spellings.length / n);
+                this.toolbar();
+            }, false);
+    }
+
+    combo(id) {
+        const terminal = /term|ptyxis|console|kgx|kitty|alacritty|foot|konsole/i
+            .test(global.display.focus_window?.get_wm_class());
+        this.send(id, terminal && ['a', 'c', 'v'].includes(id) ? ['Ctrl', 'Shift'] : ['Ctrl']);
+    }
+
+    // Inject only through Mutter's virtual keyboard. No /dev/uinput access
+    // or clipboard replacement is necessary, even for XWayland clients.
+    chord(id, modifiers) {
+        const base = Object.keys(shifted).find(k => shifted[k] === id);
+        if (base && !modifiers.includes('Shift'))
+            modifiers = [...modifiers, 'Shift'];
+        const sym = base ?? id;
+        const value = sym.length === 1 ? sym.codePointAt(0) : Clutter['KEY_' + sym];
+        return value ? [...modifiers.map(mod => mods[mod]), value] : [];
+    }
+
+    send(id, modifiers = []) {
+        const values = this.chord(id, modifiers);
+        for (const value of values)
+            this.keyDown(value);
+        for (const value of values.reverse())
+            this.keyUp(value);
+    }
+
+    finishEnglish() {
+        if (!this.pending)
+            return;
+        this.englishTimer = cancel(this.englishTimer);
+        this.send(this.pending.toLowerCase(), this.pending === this.pending.toUpperCase() ? ['Shift'] : []);
+        this.pending = '';
+        this.keys.delete('Shift');
+        this.labels();
+        this.toolbar();
+    }
+
+    english(digit) {
+        const group = groups[digit];
+        if (this.pending && !group.includes(this.pending.toLowerCase()))
+            this.finishEnglish();
+        const index = this.pending ? group.indexOf(this.pending.toLowerCase()) + 1 : 0;
+        const ch = group[index % group.length];
+        this.pending = this.keys.has('Shift') ? ch.toUpperCase() : ch;
+        this.englishTimer = cancel(this.englishTimer);
+        this.englishTimer = later(650, () => {
+            this.englishTimer = 0;
+            this.finishEnglish();
+        });
+        this.toolbar();
+    }
+
+    choose(index) {
+        const next = (this.spellings[index] ?? '').replaceAll(' ', '');
+        this.selected = index;
+        // Replace only our own preedit. Never synthesize BackSpace to
+        // re-segment a sequence, as it might delete committed text.
+        if (this.sent && !next.startsWith(this.sent)) {
+            this.send('Escape');
+            this.sent = '';
+        }
+        for (const ch of next.slice(this.sent.length))
+            this.send(ch);
+        this.sent = next;
+        this.toolbar();
+    }
+
+    digits(code) {
+        if (!this.decoder || code.length > 32)
+            return;
+        this.code = code;
+        this.spellPage = 0;
+        this.spellings = this.decoder.decode(code);
+        this.choose(0);
+    }
+
+    press(id) {
+        if (this.switching)
+            return;
+        if (/^t[2-9]$/.test(id)) {
+            if (this.chinese)
+                this.digits(this.code + id[1]);
+            else
+                this.english(Number(id[1]));
+            return;
+        }
+        if (id === 'BackSpace' && this.pending) {
+            this.pending = '';
+            this.englishTimer = cancel(this.englishTimer);
+            this.toolbar();
+            return;
+        }
+        this.finishEnglish();
+        if (id === 'BackSpace' && this.code) {
+            this.digits(this.code.slice(0, -1));
+            return;
+        }
+        if (id === 'clear' && !this.chinese)
+            id = 'Shift';
+        if (id === 'Caps') {
+            this.caps = !this.caps;
+            this.labels();
+            return;
+        }
+        if (id in mods) {
+            if (this.keys.has(id))
+                this.keys.delete(id);
+            else
+                this.keys.add(id);
+            this.labels();
+            return;
+        }
+        if (['123', 'more', 'back'].includes(id)) {
+            this.page = id === '123' ? 'symbols' : id === 'more' ? 'more' : this.layout;
+            this.draw();
+            return;
+        }
+        if (id === 'lang') {
+            this.clearCode();
+            this.modeUpdate(this.mode === 'en' ? 'zh' : 'en');
+            return;
+        }
+        if (id === 'clear') {
+            if (this.sent || panel()?.showLookupTable)
+                this.send('Escape');
+            this.clearCode();
+            this.toolbar();
+            return;
+        }
+        if (id === 'sep')
+            id = this.chinese ? "'" : '1';
+        this.clearCode();
+        this.send(id, this.consumeModifiers(id));
+        this.labels();
+        this.toolbar();
+    }
+
+    consumeModifiers(id) {
+        if (this.caps && /^[a-z]$/.test(id)) {
+            if (this.keys.has('Shift'))
+                this.keys.delete('Shift');
+            else
+                this.keys.add('Shift');
+        }
+        const modifiers = [...this.keys];
+        this.keys.clear();
+        return modifiers;
+    }
+
+    disable() {
+        this.active = false;
+        this.releaseAll();
+        this.helper?.force_exit();
+        this.helper = null;
+        this.ticket = (this.ticket ?? 0) + 1;
+        this.watch = cancel(this.watch);
+        this.stopRepeat();
+        this.mirror(false);
+        this.englishTimer = cancel(this.englishTimer);
+        this.indicator?.destroy();
+        this.bar = this.spell = this.buttons = this.switches = null;
+        this.indicator = this.words = this.nativeFocus = null;
+        global.display.disconnectObject(this);
+        Main.layoutManager.disconnectObject(this);
+        this.device?.disconnectObject(this);
+        this.appearance?.disconnectObject(this);
+        const kb = this.kb;
+        if (kb) {
+            kb._focusTracker?.disconnectObject(this);
+            kb.disconnectObject(this);
+            this.reserve(false);
+            for (const key of Object.keys(this.original ?? {}))
+                delete kb[key];
+            this.glass(false);
+            this.body?.destroy();
+            kb.remove_style_class_name('pk-dark');
+            kb.remove_style_class_name('padkeys');
+            kb._aspectContainer.show();
+            kb._suggestions.show();
+            kb._relayout();
+        }
+        delete this.settings.get_boolean;
+        if (kb && !this.settings.get_boolean('screen-keyboard-enabled'))
+            kb.close(true);
+        Main.keyboard._syncEnabled();
+        this.body = this.device = this.kb = this.decoder = null;
+    }
+}

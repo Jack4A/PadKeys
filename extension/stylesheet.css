@@ -1,0 +1,138 @@
+/* Frosted outer sheet, solid legible key faces, and a segmented layout switch. */
+#keyboard.padkeys {
+    background-color: rgba(230,235,243,0.69) !important;
+    border: 1px solid rgba(255,255,255,0.66);
+    border-top-color: rgba(255,255,255,0.92);
+    border-radius: 30px 30px 0 0;
+    box-shadow: 0 -4px 26px rgba(11,20,36,0.12);
+    color: #17191e;
+    font-family: "SF Pro Text";
+    spacing: 0;
+    padding: 9px 12px 12px;
+}
+#keyboard.padkeys.pk-dark {
+    background-color: rgba(29,31,37,0.76) !important;
+    border-color: rgba(255,255,255,0.16);
+    border-top-color: rgba(255,255,255,0.29);
+    color: #fafafd;
+}
+.pk-body { spacing: 5px; }
+.pk-bar { spacing: 8px; padding: 1px 4px; }
+.pk-group {
+    padding: 3px;
+    spacing: 1px;
+    border-radius: 26px;
+    background-color: rgba(80,91,114,0.13);
+    border: 1px solid rgba(255,255,255,0.48);
+}
+.pk-dark .pk-group {
+    background-color: rgba(0,0,0,0.22);
+    border-color: rgba(255,255,255,0.10);
+}
+.pk-key {
+    margin: 4px;
+    padding: 0;
+    min-width: 0;
+    min-height: 0;
+    border-radius: 16px;
+    border: 1px solid rgba(255,255,255,0.91);
+    background-color: rgba(255,255,255,0.87);
+    color: #16171b;
+    box-shadow: 0 1px 2px rgba(30,39,52,0.13);
+    font-size: 26px;
+    font-weight: 400;
+}
+.pk-dark .pk-key {
+    background-color: rgba(121,124,133,0.61);
+    color: #ffffff;
+    border-color: rgba(255,255,255,0.09);
+    border-top-color: rgba(255,255,255,0.27);
+    box-shadow: 0 2px 3px rgba(0,0,0,0.32);
+}
+.pk-key.pk-fn {
+    background-color: rgba(155,166,185,0.28);
+    border-color: rgba(255,255,255,0.35);
+    color: #1e2530;
+    font-size: 16px;
+    font-weight: 500;
+}
+.pk-dark .pk-key.pk-fn {
+    color: #f7f7f9;
+    background-color: rgba(84,87,94,0.55);
+    border-color: rgba(255,255,255,0.13);
+}
+.pk-key.pk-wide { font-size: 16px; color: #515663; }
+.pk-dark .pk-key.pk-wide { color: #e4e6ee; }
+.pk-key.pk-full { font-size: 17px; border-radius: 11px; margin: 3px; }
+.pk-key.pk-full.pk-fn { font-size: 14px; }
+.pk-key.pk-nine { font-size: 21px; font-weight: 500; }
+.pk-key.pk-glyph { font-size: 23px; }
+.pk-key.pk-enter, .pk-dark .pk-key.pk-enter {
+    box-shadow: none;
+    background-gradient-direction: vertical;
+    background-gradient-start: #238aff;
+    background-gradient-end: #0072f5;
+    border-color: rgba(255,255,255,0.24);
+    border-top-color: rgba(255,255,255,0.58);
+    color: white;
+    font-size: 17px;
+    font-weight: 600;
+}
+.pk-tool {
+    color: #222831;
+    padding: 0 12px;
+    border-radius: 25px;
+    font-family: "PingFang SC";
+    font-size: 15px;
+    font-weight: 500;
+}
+.pk-dark .pk-tool { color: #f2f4fa; }
+.pk-tool.pk-tab { padding: 0 17px; }
+.pk-tool.pk-tab.pk-on {
+    background-color: rgba(255,255,255,0.94);
+    box-shadow: 0 1px 4px rgba(10,21,41,0.13);
+    color: #101114;
+    font-weight: 600;
+}
+.pk-dark .pk-tool.pk-tab.pk-on {
+    background-color: rgba(255,255,255,0.21);
+    color: white;
+}
+.pk-tool.pk-word { font-size: 20px; padding: 0 7px; }
+.pk-tool.pk-code { color: #505968; font-size: 14px; font-family: "SF Pro Text"; }
+.pk-dark .pk-tool.pk-code { color: #c0c7d3; }
+.pk-tool.pk-first { color: #005acf; font-weight: 600; }
+.pk-dark .pk-tool.pk-first { color: #7bbcff; }
+.pk-tool.pk-word.pk-first, .pk-tool.pk-on, .pk-key.pk-on,
+.pk-dark .pk-key.pk-on {
+    color: white;
+    background-color: #007aff;
+}
+.pk-tool.pk-hide {
+    background-color: rgba(255,255,255,0.52);
+    border: 1px solid rgba(255,255,255,0.68);
+    padding: 0 14px;
+}
+.pk-dark .pk-tool.pk-hide {
+    background-color: rgba(255,255,255,0.11);
+    border-color: rgba(255,255,255,0.15);
+}
+.pk-compact .pk-key { margin: 3px; font-size: 20px; border-radius: 11px; }
+.pk-compact .pk-bar { spacing: 4px; }
+.pk-compact .pk-fn, .pk-compact .pk-tool { font-size: 14px; padding: 0 7px; }
+.pk-compact .pk-full, .pk-compact .pk-full.pk-fn { font-size: 13px; padding: 0; margin: 2px; }
+.pk-compact .pk-word { font-size: 17px; }
+.pk-key:active, .pk-tool:active, .pk-dark .pk-key:active, .pk-dark .pk-tool:active {
+    color: white;
+    background-color: #4196ff;
+    border-color: rgba(255,255,255,0.58);
+}
+
+.pk-spell .pk-tool.pk-on { color: #0054c7; background-color: rgba(255,255,255,0.65); }
+.pk-dark .pk-spell .pk-tool.pk-on { color: #98cbff; background-color: rgba(255,255,255,0.13); }
+.pk-tool.pk-page { min-width: 32px; font-size: 22px; }
+.pk-compact .pk-tool.pk-page { min-width: 23px; }
+.pk-key.pk-enter:active {
+    background-gradient-start: #006ae2;
+    background-gradient-end: #005dc8;
+}
