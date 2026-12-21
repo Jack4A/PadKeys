@@ -4,10 +4,12 @@ import GLib from 'gi://GLib';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import {Keyboard} from 'resource:///org/gnome/shell/ui/keyboard.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import {FocusListener} from './focus.js';
-import {Decoder, PageIndex, hasKeyboard} from './core.js';
+import {hasKeyboard} from './core.js';
+import {openDictionary} from './dictionary.js';
 import {groups, layouts, names, shifted} from './layouts.js';
 
 const mods = {Ctrl: Clutter.KEY_Control_L, Ctrl_R: Clutter.KEY_Control_R, Alt: Clutter.KEY_Alt_L,
@@ -35,8 +37,23 @@ export default class PadKeys extends Extension {
         // overrides only the manager's local read, without writing to dconf.
         this.settings.get_boolean = key => key === 'screen-keyboard-enabled' ||
             this.saved.call(this.settings, key);
-        Main.keyboard._syncEnabled();
-        this.kb = Main.keyboard.keyboardActor;
+        // GNOME 50 builds all native key layers synchronously in the
+        // constructor. Keep the controller, but skip those invisible layers.
+        // Leave any keyboard that was already in use intact.
+        const create = !Main.keyboard.keyboardActor;
+        const updateKeys = Keyboard.prototype._updateKeys;
+        try {
+            if (create)
+                Keyboard.prototype._updateKeys = () => {};
+            Main.keyboard._syncEnabled();
+            this.kb = Main.keyboard.keyboardActor;
+        } catch (error) {
+            delete this.settings.get_boolean;
+            throw error;
+        } finally {
+            if (create)
+                Keyboard.prototype._updateKeys = updateKeys;
+        }
         this.device = this.kb._keyboardController;
         this.store = GLib.build_filenamev([GLib.get_user_config_dir(), 'padkeys-layout']);
         this.layout = 'abc';
@@ -75,6 +92,12 @@ export default class PadKeys extends Extension {
             this.original[key] = kb[key];
             kb[key] = fn;
         };
+        // Group and purpose changes can otherwise recreate the hidden
+        // layers. Hints assume a native page exists.
+        if (create) {
+            patch('_updateKeys', () => {});
+            patch('_updateLevelFromHints', () => {});
+        }
         patch('open', immediate => {
             if (this.hardware && !this.forced)
                 return;
@@ -327,14 +350,9 @@ export default class PadKeys extends Extension {
     loadData() {
         if (this.decoder)
             return;
-        const pages = JSON.parse(read(this.dir.get_child('t9.pages').get_path()));
-        const stream = this.dir.get_child('t9.idx').read(null);
+        const {decoder, stream} = openDictionary(this.dir);
         this.indexStream = stream;
-        const text = new TextDecoder();
-        this.decoder = new Decoder(new PageIndex(pages, (offset, length) => {
-            stream.seek(offset, GLib.SeekType.SET, null);
-            return text.decode(stream.read_bytes(length, null).get_data());
-        }));
+        this.decoder = decoder;
     }
 
     dropData() {
@@ -662,7 +680,7 @@ export default class PadKeys extends Extension {
                         icon_size: this.layout === 'full' ? 18 : 23}));
                     button.accessible_name = id;
                 }
-            } else {
+            } else if (button.label !== label) {
                 button.label = label;
             }
             toggle(button, 'pk-on', this.keys.has(id) || this.held.has(id) || (id === 'Caps' && this.caps));
@@ -977,6 +995,12 @@ export default class PadKeys extends Extension {
         if (kb && !this.settings.get_boolean('screen-keyboard-enabled'))
             kb.close(true);
         Main.keyboard._syncEnabled();
+        if (kb && Main.keyboard.keyboardActor === kb && this.original?._updateKeys) {
+            // Touch mode or accessibility still needs a working native OSK.
+            kb._updateKeys();
+            kb._updateLevelFromHints(false);
+            kb._relayout();
+        }
         this.body = this.device = this.kb = this.decoder = null;
     }
 }

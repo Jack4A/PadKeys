@@ -103,7 +103,14 @@ async function runTest(ext) {
     // Let Mutter dispatch the queued touch-up before disposing the test device.
     await sleep(350);
     touch.run_dispose();
+    // Keep accessibility enabled in this throwaway session so disable
+    // must hand back a fully populated native keyboard.
+    ext.settings.set_boolean('screen-keyboard-enabled', true);
+    const original = ext.kb;
     await Main.extensionManager._callExtensionDisable(ext.uuid);
+    log('native-restored', Main.keyboard.keyboardActor === original &&
+        !!original._currentPage?.get_n_children() && original._aspectContainer.visible);
+    ext.settings.set_boolean('screen-keyboard-enabled', false);
     log('disabled', !!Main.keyboard.keyboardActor);
     GLib.file_set_contents(GLib.get_home_dir() + '/done', 'done');
 }

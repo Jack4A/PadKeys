@@ -32,16 +32,27 @@ if [[ -n "${1:-}" ]]; then
 else
     python3 build.py "$dest/t9.idx"
 fi
-sed -i '/this.watchFocus();/a\        runTest(this).catch(console.error);' "$dest/extension.js"
-if [[ ${IDLE:-0} == 1 ]]; then
-    cat tests/idle.js >> "$dest/extension.js"
+if [[ ${MEMORY:-0} == 1 ]]; then
+    export IDLE=1
+    sed -i '/^    enable() {/a\        if (!this.testing) { this.testing = true; memoryTest(this).catch(console.error); return; }' "$dest/extension.js"
+    cat tests/memory.js >> "$dest/extension.js"
+    if [[ -n ${RUST_PROBE:-} ]]; then
+        test -x "$RUST_PROBE"
+        cat tests/rust/worker.js >> "$dest/extension.js"
+    fi
 else
-    mkdir "$HOME/input"
-    sed -i "s|'/dev/input'|GLib.get_home_dir() + '/input'|" "$dest/extension.js"
-    cat tests/runner.js >> "$dest/extension.js"
+    sed -i '/this.watchFocus();/a\        runTest(this).catch(console.error);' "$dest/extension.js"
+    if [[ ${IDLE:-0} == 1 ]]; then
+        cat tests/idle.js >> "$dest/extension.js"
+    else
+        mkdir "$HOME/input"
+        sed -i "s|'/dev/input'|GLib.get_home_dir() + '/input'|" "$dest/extension.js"
+        cat tests/runner.js >> "$dest/extension.js"
+    fi
 fi
 gsettings set org.gnome.shell enabled-extensions "['kimpanel@kde.org','padkeys@local.jack']"
 gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us')]"
+gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled "${NATIVE:-false}"
 gsettings set org.gnome.desktop.interface enable-animations "${ANIMATIONS:-false}"
 gsettings set org.gnome.desktop.interface color-scheme "${SCHEME:-default}"
 gsettings set org.gnome.desktop.background picture-uri "file:///usr/share/backgrounds/warty-final-ubuntu.png"
@@ -64,6 +75,10 @@ done
 kill ${client:+"$client"} "$shell" 2>/dev/null || true
 ' > "$HOME/bus.log" 2>&1
 grep -E 'PKTEST|JS ERROR|padkeys@local.jack' "$HOME/shell.log" | head -35
+if [[ ${MEMORY:-0} == 1 ]]; then
+    test -f "$HOME/done"
+    exit $?
+fi
 if [[ ${IDLE:-0} == 1 ]]; then
     grep -q 'PKTEST idle' "$HOME/shell.log" && test -f "$HOME/done"
     exit $?
@@ -83,7 +98,7 @@ awk '
     /^CTRL Control_L down 37 / { left = 1 }
     END { if (!held || !left) exit 1 }
 ' "$HOME/client.log"
-for status in 'glass true' 'lazy true' 'paged true' 'unloaded true' 'hidden-free true' 'focus-release true' 'right-held true' 'right-released true' 'left-held true' 'cleared true' 'plugged false' 'removed true' 'manual-hide false' 'manual-show true'; do
+for status in 'native-restored true' 'glass true' 'lazy true' 'paged true' 'unloaded true' 'hidden-free true' 'focus-release true' 'right-held true' 'right-released true' 'left-held true' 'cleared true' 'plugged false' 'removed true' 'manual-hide false' 'manual-show true'; do
     grep -q "PKTEST $status" "$HOME/shell.log"
 done
 echo "PASS · 触摸、上屏、热插拔、显示与隐藏"
