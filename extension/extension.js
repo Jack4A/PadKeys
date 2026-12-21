@@ -14,7 +14,10 @@ import {groups, layouts, names, shifted} from './layouts.js';
 
 const mods = {Ctrl: Clutter.KEY_Control_L, Ctrl_R: Clutter.KEY_Control_R, Alt: Clutter.KEY_Alt_L,
     Shift: Clutter.KEY_Shift_L, Super: Clutter.KEY_Super_L};
-const tabs = {abc: '26 键', nine: '九键', full: '全键盘'};
+const tabs = {abc: '26 键拼音', nine: '九键拼音', full: '全键盘'};
+// Match the grid column count so Clutter distributes spare pixels to the
+// same columns on both layouts. The language key stays under the finger.
+const columns = (layout, units) => Math.round(units * (layout === 'nine' ? 20 : 10));
 const P = Clutter.InputContentPurpose;
 const repeatable = ['BackSpace', 'Left', 'Right', 'Up', 'Down', 'Delete'];
 const later = (ms, fn) => GLib.timeout_add_once(GLib.PRIORITY_DEFAULT, ms, fn);
@@ -455,8 +458,6 @@ export default class PadKeys extends Extension {
         this.keys.clear();
         this.caps = false;
         this.page = null;
-        this.englishTimer = cancel(this.englishTimer);
-        this.pending = '';
         this.barState = null;
         if (this.body && this.kb.visible)
             this.draw();
@@ -498,6 +499,7 @@ export default class PadKeys extends Extension {
     hold(id) {
         if (this.held.has(id) || this.switching)
             return;
+        this.closePicker();
         const control = id === 'Ctrl' || id === 'Ctrl_R';
         const left = this.held.get('Ctrl');
         if (left)
@@ -599,14 +601,16 @@ export default class PadKeys extends Extension {
     clearLayout() {
         this.body.destroy_all_children();
         this.drawnLayout = this.words = this.barState = null;
-        this.bar = this.spell = this.buttons = this.switches = null;
+        this.bar = this.spell = this.buttons = this.picker = null;
     }
 
     draw() {
         this.releaseAll();
         this.stopRepeat();
+        this.closePicker();
+        // Keep the saved Chinese layout separate from the visible English keys.
         const layout = this.page ?? (this.numeric ? 'symbols' :
-            this.privateField && this.layout === 'nine' ? 'abc' : this.layout);
+            !this.chinese && this.layout === 'nine' ? 'abc' : this.layout);
         if (layout !== 'nine' || !this.chinese)
             this.dropData();
         if (layout === this.drawnLayout) {
@@ -630,7 +634,7 @@ export default class PadKeys extends Extension {
             let x = 0;
             for (const item of row) {
                 const [id, units] = Array.isArray(item) ? item : [item, 1];
-                const span = Math.round(units * 10);
+                const span = columns(layout, units);
                 if (id) {
                     const t9 = /^t[2-9]$/.test(id);
                     let style = 'pk-key';
@@ -641,7 +645,7 @@ export default class PadKeys extends Extension {
                     else if (id.length > 1) style += ' pk-fn';
                     if (['Shift', 'BackSpace'].includes(id)) style += ' pk-glyph';
                     const physical = layout === 'full' &&
-                        !['Shift', 'Super', 'Alt', 'Caps', 'lang'].includes(id);
+                        !['Shift', 'Super', 'Alt', 'Caps', 'lang', 'globe'].includes(id);
                     const button = this.button('', style, () => this.press(id), true,
                         !physical && repeatable.includes(id), physical ? id : null);
                     this.buttons.set(id, button);
@@ -659,6 +663,14 @@ export default class PadKeys extends Extension {
         const shift = this.keys.has('Shift');
         for (const [id, button] of this.buttons) {
             let label = names[id] ?? id;
+            if (id === 'globe') {
+                if (!(button.get_child() instanceof St.Icon)) {
+                    const gicon = new Gio.FileIcon({file: this.dir.get_child('globe-symbolic.svg')});
+                    button.set_child(new St.Icon({gicon, icon_size: this.layout === 'full' ? 18 : 23}));
+                    button.accessible_name = label;
+                }
+                continue;
+            }
             if (/^[a-z]$/.test(id))
                 label = shift !== this.caps ? id.toUpperCase() : id;
             else if (shift && shifted[id])
@@ -666,13 +678,9 @@ export default class PadKeys extends Extension {
             else if (/^t[2-9]$/.test(id))
                 label = id[1] + '   ' + groups[Number(id[1])].toUpperCase();
             else if (id === 'lang')
-                label = this.chinese ? '中 / 英' : '英 / 中';
+                label = this.chinese ? 'ABC' : '中文';
             else if (id === 'space')
                 label = this.layout === 'full' ? '空格' : this.chinese ? '拼音' : '空格';
-            else if (id === 'sep' && !this.chinese)
-                label = '1';
-            else if (id === 'clear' && !this.chinese)
-                label = '⇧';
             else if (this.chinese && !this.page && this.layout !== 'full')
                 label = ({',': '，', '.': '。', '?': '？'})[id] ?? label;
             const icon = {Shift: 'shift', BackSpace: 'delete'}[id];
@@ -704,7 +712,7 @@ export default class PadKeys extends Extension {
             this.wordPage = 0;
         }
         const state = JSON.stringify([this.width, this.mode, words, im?.cursor, this.code,
-            this.pins, this.breaks, this.spellPage, this.pending]);
+            this.pins, this.breaks, this.spellPage]);
         if (state === this.barState)
             return;
         this.barState = state;
@@ -722,23 +730,9 @@ export default class PadKeys extends Extension {
             this.bar.add_child(pill);
             return pill;
         };
-        this.switches = group();
-        for (const [id, title] of Object.entries(tabs)) {
-            tool(title, 'pk-tab' + (this.layout === id ? ' pk-on' : ''), () => {
-                this.finishEnglish();
-                this.clearCode();
-                this.keys.clear();
-                this.page = null;
-                if (id === 'nine' && this.layout !== id && im?.showLookupTable)
-                    this.send('Escape');
-                this.layout = id;
-                try { GLib.file_set_contents(this.store, id); } catch (e) { console.warn(e); }
-                this.draw();
-            }, false, this.switches);
-        }
         if (words.length) {
             const unit = local ? Math.max(86, ...words.map(w => 24 + w.length * 20)) : 86;
-            const limit = Math.max(1, Math.floor((this.width - 400) / unit));
+            const limit = Math.max(1, Math.floor((this.width - 190) / unit));
             const page = this.wordPage ?? 0;
             const start = page * limit < words.length ? page * limit : 0;
             words.slice(start, start + limit).forEach((word, offset) => {
@@ -782,9 +776,6 @@ export default class PadKeys extends Extension {
         this.spell.destroy_all_children();
         const slot = (text, style, fn, expand = true) => tool(text, style, fn, expand, this.spell);
         if (!this.code) {
-            if (!this.chinese)
-                slot(this.privateField ? '英文' : this.pending || '英文连按', 'pk-first',
-                    () => this.finishEnglish(), false);
             for (const id of ['!', ':', ';', '@', '-', '/', '(', ')'])
                 slot(id, '', () => this.press(id));
             return;
@@ -842,30 +833,55 @@ export default class PadKeys extends Extension {
             this.keyUp(value);
     }
 
-    finishEnglish() {
-        if (!this.pending)
-            return;
-        this.englishTimer = cancel(this.englishTimer);
-        this.send(this.pending.toLowerCase(), this.pending === this.pending.toUpperCase() ? ['Shift'] : []);
-        this.pending = '';
-        this.keys.delete('Shift');
-        this.labels();
-        this.toolbar();
+    openPicker() {
+        this.releaseAll();
+        this.stopRepeat();
+        const rows = layouts[this.drawnLayout];
+        const grid = this.buttons.get('globe').get_parent().layout_manager;
+        let width = 0;
+        for (const item of rows.at(-1)) {
+            const [id, units] = Array.isArray(item) ? item : [item, 1];
+            this.buttons.get(id).hide();
+            width += columns(this.drawnLayout, units);
+        }
+        // Share the last row with the normal keys. No extra height, popup
+        // window or focus grab, even while a candidate is being composed.
+        this.picker = new St.BoxLayout({style_class: 'pk-group pk-picker', x_expand: true, y_expand: true});
+        for (const [id, title] of Object.entries(tabs)) {
+            const button = this.button(title, 'pk-tool pk-tab', () => this.selectLayout(id));
+            toggle(button, 'pk-on', id === this.layout);
+            this.picker.add_child(button);
+        }
+        const close = this.button('', 'pk-tool pk-close', () => this.closePicker(), false);
+        close.set_child(new St.Icon({icon_name: 'window-close-symbolic', icon_size: 18}));
+        close.accessible_name = '取消切换';
+        this.picker.add_child(close);
+        grid.attach(this.picker, 0, rows.length - 1, width, 1);
     }
 
-    english(digit) {
-        const group = groups[digit];
-        if (this.pending && !group.includes(this.pending.toLowerCase()))
-            this.finishEnglish();
-        const index = this.pending ? group.indexOf(this.pending.toLowerCase()) + 1 : 0;
-        const ch = group[index % group.length];
-        this.pending = this.keys.has('Shift') ? ch.toUpperCase() : ch;
-        this.englishTimer = cancel(this.englishTimer);
-        this.englishTimer = later(650, () => {
-            this.englishTimer = 0;
-            this.finishEnglish();
-        });
-        this.toolbar();
+    closePicker() {
+        if (!this.picker)
+            return;
+        this.picker.destroy();
+        this.picker = null;
+        for (const button of this.buttons.values())
+            button.show();
+    }
+
+    selectLayout(id) {
+        this.closePicker();
+        if (this.switching || this.committing)
+            return;
+        const toChinese = id !== 'full' && this.mode === 'en' && !this.privateField;
+        if (id === this.layout && !toChinese)
+            return;
+        if (id === 'nine' && panel()?.showLookupTable)
+            this.send('Escape');
+        this.layout = id;
+        try { GLib.file_set_contents(this.store, id); } catch (e) { console.warn(e); }
+        this.reset();
+        if (toChinese)
+            this.modeUpdate('zh');
     }
 
     async commitChoice(index, suffix = '') {
@@ -927,20 +943,16 @@ export default class PadKeys extends Extension {
     press(id) {
         if (this.switching || this.committing)
             return;
+        if (id === 'globe') {
+            this.openPicker();
+            return;
+        }
+        this.closePicker();
         if (/^t[2-9]$/.test(id)) {
             if (this.chinese)
                 this.digits(this.code + id[1]);
-            else
-                this.english(Number(id[1]));
             return;
         }
-        if (id === 'BackSpace' && this.pending) {
-            this.pending = '';
-            this.englishTimer = cancel(this.englishTimer);
-            this.toolbar();
-            return;
-        }
-        this.finishEnglish();
         if (id === 'BackSpace' && this.code) {
             if (this.breaks.at(-1) === this.code.length) {
                 this.breaks.pop();
@@ -953,8 +965,6 @@ export default class PadKeys extends Extension {
             }
             return;
         }
-        if (id === 'clear' && !this.chinese)
-            id = 'Shift';
         if (id === 'Caps') {
             this.caps = !this.caps;
             this.labels();
@@ -970,7 +980,7 @@ export default class PadKeys extends Extension {
         }
         if (['123', 'more', 'back'].includes(id)) {
             this.clearCode();
-            this.page = id === '123' ? 'symbols' : id === 'more' ? 'more' : this.layout;
+            this.page = id === '123' ? 'symbols' : id === 'more' ? 'more' : null;
             this.draw();
             return;
         }
@@ -1000,8 +1010,6 @@ export default class PadKeys extends Extension {
             this.commitChoice(0, suffix);
             return;
         }
-        if (id === 'sep')
-            id = '1';
         this.clearCode();
         this.send(id, this.consumeModifiers(id));
         this.labels();
@@ -1040,7 +1048,6 @@ export default class PadKeys extends Extension {
         this.ticket = (this.ticket ?? 0) + 1;
         this.stopRepeat();
         this.mirror(false);
-        this.englishTimer = cancel(this.englishTimer);
         this.indicator?.destroy();
         this.clearLayout();
         this.indicator = this.words = this.nativeFocus = null;

@@ -24,7 +24,8 @@ cd PadKeys
 
 - 拔掉实体键盘，点输入框，屏幕键盘自动弹出。插回实体键盘后自动收起。没有输入焦点时保持隐藏。
 - 右上角的键盘图标可手动打开或关闭，即使已连接实体键盘也能使用。键盘右上角的向下箭头可以收起。
-- 左上角切换 26 键、九键和全键盘。布局偏好保存在 `~/.config/padkeys-layout`。中英键会同步切换 WowType 模式。
+- 点底部地球键，在同一行选择「26 键拼音」「九键拼音」或「全键盘」。点 × 取消，保留正在输入的内容。布局偏好保存在 `~/.config/padkeys-layout`。
+- 九键拼音下点底部 **ABC**，直接切到英文 26 键。点原位置的 **中文** 回到九键。26 键拼音和全键盘切换中英文时保持各自的布局。语言键同步切换 WowType 模式。
 - 点选候选词，或按空格确认首选。在九键上按回车确认首选，26 键的回车由 WowType 处理。长按退格或方向键可连发。全键盘上的字母、数字、功能键也会保持按下状态，能否连发取决于系统和应用。
 - **右 Ctrl** 在空格右侧。手指按下立即发送 `Control_R`，按住时保持，松开即释放。可在 WowType 中将语音快捷键设为右 Ctrl。切换窗口、切换布局或收起键盘时也会释放。
 - **左 Ctrl** 在左下角，可按住再用另一根手指点字母。单手短点左 Ctrl（不到 0.35 秒）可让下一个键带上 Ctrl，再点一次可取消。Alt、Shift 和 Super 仍是先点修饰键，再点目标键。
@@ -47,7 +48,7 @@ cd PadKeys
 | 点退格 | 删除末尾数字，退到锁定音节时先解除锁定 |
 | 点“换一组”或候选行箭头 | 浏览其他读音或翻页选字。锁定单个音节后可查看更多同音字 |
 
-九键一次最多解码 32 个数字。长句可分段输入，重码时首选可能与预期不同。英文九键用连续点按切换字母，停顿约 0.65 秒后输入。数字和常用符号请点 123。
+九键一次最多解码 32 个数字。长句可分段输入，重码时首选可能与预期不同。切换语言前请先确认要保留的候选，未上屏的九键编码会清空。数字和常用符号请点 123，点「返回」回到当前语言的键盘。
 
 ## 兼容性与隐私
 
@@ -81,7 +82,7 @@ cd PadKeys
 - `bash tests/desktop.sh` 在临时 HOME、独立 D-Bus 和无界面的 GNOME 中，用模拟触摸操作 GTK 4 输入框，并模拟实体键盘有无。该测试需要本机 GNOME、Fcitx 5、WowType、Kimpanel 和 Python GI 环境。
 - `SCHEME=prefer-dark SIZE=940x1310 MODULE=ibus bash tests/desktop.sh` 验证深色竖屏和直接使用输入法模块的应用。
 
-[26 键截图](previews/abc.png) · [九键空闲截图](previews/nine-empty.png) · [九键输入截图](previews/nine.png) · [全键盘截图](previews/full.png) · [深色竖屏截图](previews/full-dark.png)
+[布局选择](previews/picker.png) · [英文 26 键](previews/english.png) · [26 键拼音](previews/abc.png) · [九键空闲](previews/nine-empty.png) · [九键输入](previews/nine.png) · [全键盘](previews/full.png) · [深色竖屏](previews/full-dark.png)
 
 ## 许可证
 

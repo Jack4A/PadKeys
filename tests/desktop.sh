@@ -69,8 +69,8 @@ if [[ ${IDLE:-0} != 1 ]]; then
     client=$!
 fi
 # Natural memory runs also wait for ordinary typing and post-hide samples.
-timeout=48
-if [[ ${MEMORY_NATURAL:-0} == 1 || ${T9_CHECK:-0} == 1 ]]; then timeout=84; fi
+timeout=64
+if [[ ${MEMORY_NATURAL:-0} == 1 || ${T9_CHECK:-0} == 1 ]]; then timeout=96; fi
 for ((i=0; i<timeout; i++)); do
   if test -f "$HOME/done"; then break; fi
   sleep 0.5
@@ -88,6 +88,7 @@ if [[ ${IDLE:-0} == 1 ]]; then
 fi
 grep -E '^(ENTRY|CTRL)' "$HOME/client.log"
 test -f "$HOME/done"
+grep -q 'PKTEST language-roundtrip true' "$HOME/shell.log"
 if [[ ${T9_CHECK:-0} == 1 ]]; then
     grep -q 'PKTEST t9-pins true' "$HOME/shell.log"
     grep -q '^ENTRY 你好中国谢谢Ab$' "$HOME/client.log"

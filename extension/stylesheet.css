@@ -84,7 +84,9 @@
     font-size: 15px;
 }
 .pk-dark .pk-tool { color: #f2f4fa; }
-.pk-tool.pk-tab { padding: 0 17px; }
+.pk-picker { margin: 4px; padding: 4px; spacing: 4px; }
+.pk-picker .pk-close { padding: 0 20px; }
+.pk-tool.pk-tab { padding: 0 17px; font-size: 16px; }
 .pk-tool.pk-tab.pk-on {
     background-color: rgba(255,255,255,0.94);
     box-shadow: 0 1px 4px rgba(10,21,41,0.13);

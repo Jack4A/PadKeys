@@ -47,14 +47,16 @@ async function runTest(ext) {
     await tap('nihao');
     await capture('abc');
     await tap(['space']);
-    await poke(ext.switches.get_child_at_index(1));
+    await poke(ext.buttons.get('globe'));
+    await capture('picker');
+    await poke(ext.picker.get_child_at_index(1));
     if (ext.spell.get_children().map(button => button.label).join('') !== '!:;@-/()')
         throw new Error('Unexpected nine-key punctuation row');
     await capture('nine-empty');
     await tap(['t9','t4','t6','t6','t4','t4','t8','t6']);
     log('paged', !!ext.indexStream && ext.decoder.data.blocks.size <= 16 && ext.decoder.data.directories.size <= 4);
     await capture('nine');
-    await poke(ext.bar.get_child_at_index(1));
+    await poke(ext.bar.get_first_child());
     await sleep(360);
     // Verify local Hanzi and readings without a second conversion by WowType.
     if (GLib.getenv('T9_CHECK') === '1') {
@@ -86,8 +88,40 @@ async function runTest(ext) {
         await tap(['t9', 't9', 'space']);
         log('t9-pins', !ext.code && !ext.pins.length && !ext.breaks.length);
     }
-    await poke(ext.switches.get_child_at_index(2));
-    await tap(['lang','Shift','a','b','c','BackSpace']);
+    await tap(['t6', 't4']);
+    await poke(ext.buttons.get('globe'));
+    await poke(ext.picker.get_last_child());
+    if (ext.code !== '64' || ext.buttons.get('lang').label !== 'ABC')
+        throw new Error('Cancelling the picker should preserve input');
+    const languageX = ext.buttons.get('lang').get_transformed_position()[0];
+    await tap(['lang']);
+    await capture('english');
+    const englishX = ext.buttons.get('lang').get_transformed_position()[0];
+    log('language-position', languageX, englishX);
+    if (Math.abs(englishX - languageX) > 2)
+        throw new Error('Language key moved between layouts');
+    if (ext.drawnLayout !== 'abc' || ext.mode !== 'en' || ext.code || ext.decoder ||
+        ext.buttons.get('lang').label !== '中文' || read(ext.store).trim() !== 'nine')
+        throw new Error('ABC did not temporarily switch nine-key to English QWERTY');
+    await tap(['123','more','back']);
+    if (ext.drawnLayout !== 'abc')
+        throw new Error('Symbols did not return to English');
+    await tap(['Shift','a','b']);
+    await tap(['lang']);
+    if (ext.drawnLayout !== 'nine' || ext.mode === 'en' || ext.decoder)
+        throw new Error('Chinese did not return to lazy nine-key');
+    log('language-roundtrip', true);
+    await tap(['lang']);
+    await poke(ext.buttons.get('globe'));
+    await poke(ext.picker.get_first_child());
+    await sleep(180);
+    if (ext.drawnLayout !== 'abc' || !ext.chinese || read(ext.store).trim() !== 'abc')
+        throw new Error('Explicit selection did not enable 26-key Pinyin');
+    await poke(ext.buttons.get('globe'));
+    await poke(ext.picker.get_child_at_index(2));
+    await tap(['lang','c','BackSpace']);
+    if (ext.drawnLayout !== 'full')
+        throw new Error('Language switch changed full keyboard layout');
     log('unloaded', !ext.decoder && !ext.indexStream);
     await capture('full');
     await tap(['Ctrl','a','x']);

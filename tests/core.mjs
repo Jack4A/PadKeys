@@ -22,6 +22,10 @@ for (const rows of Object.values(layouts)) {
     const keys = rows.flat().map(k => Array.isArray(k) ? k[0] : k).filter(Boolean);
     assert.equal(new Set(keys).size, keys.length);
 }
+for (const layout of [layouts.nine, layouts.abc, layouts.full]) {
+    const row = layout.at(-1).map(k => Array.isArray(k) ? k[0] : k);
+    assert.ok(row.includes('globe') && row.includes('lang'));
+}
 const bottom = layouts.full.at(-1).map(k => Array.isArray(k) ? k[0] : k);
 assert.equal(bottom[0], 'Ctrl');
 assert.equal(bottom[bottom.indexOf('space') + 1], 'Ctrl_R');

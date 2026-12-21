@@ -13,7 +13,8 @@ from build import compile_index
 source = Path(__file__).resolve().parent / "extension"
 uuid = json.loads((source / "metadata.json").read_text())["uuid"]
 target = Path(GLib.get_user_data_dir()) / "gnome-shell" / "extensions" / uuid
-files = ["core.js", "dictionary.js", "extension.js", "layouts.js", "stylesheet.css", "focus.js", "metadata.json", "NOTICE"]
+files = ["core.js", "dictionary.js", "extension.js", "layouts.js", "stylesheet.css",
+         "globe-symbolic.svg", "focus.js", "metadata.json", "NOTICE"]
 settings = Gio.Settings.new("org.gnome.shell")
 
 
