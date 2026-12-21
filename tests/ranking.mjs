@@ -1,15 +1,16 @@
 // Replay the same digit strings against one or more local index builds.
-// This measures the spelling row only. WowType chooses the actual Hanzi.
+// Count distinct readings of local Hanzi candidates, including completions.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {Decoder, encode} from '../extension/core.js';
+import {open} from './open.mjs';
+import {encode} from '../extension/core.js';
 
 const samples = fs.readFileSync(new URL('./t9-samples.txt', import.meta.url), 'utf8')
     .trim().split(/\r?\n/);
 assert.equal(new Set(samples).size, samples.length);
-assert.ok(process.argv.length > 2, 'Pass one or more t9.idx paths');
+assert.ok(process.argv.length > 2, 'Pass one or more wx.idx paths');
 for (const path of process.argv.slice(2)) {
-    const decoder = new Decoder(fs.readFileSync(path, 'ascii'));
+    const {decoder, close} = open(path);
     let first = 0;
     let top3 = 0;
     for (const py of samples) {
@@ -17,10 +18,11 @@ for (const path of process.argv.slice(2)) {
         let choices;
         for (let end = 1; end <= code.length; end++)
             choices = decoder.decode(code.slice(0, end));
-        assert.ok(choices.length && choices.every(p => encode(p) === code));
+        assert.ok(choices.length, py);
         if (choices[0] === py) first++;
         if (choices.slice(0, 3).includes(py)) top3++;
         decoder.decode('');
     }
+    close();
     console.log(path, 'samples', samples.length, 'first', first, 'top3', top3);
 }

@@ -68,6 +68,7 @@ export class FocusListener {
 
     async changed(sender, path, focused) {
         const serial = ++this.serial;
+        this.target = null;
         if (!focused) {
             this.onFocus('off');
             return;
@@ -81,16 +82,48 @@ export class FocusListener {
             const editable = states[0] & (1 << Atspi.StateType.EDITABLE);
             if (role === Atspi.Role.PASSWORD_TEXT)
                 this.onFocus('private');
-            else if (editable || role === Atspi.Role.ENTRY || role === Atspi.Role.TERMINAL)
+            else if (editable || role === Atspi.Role.ENTRY || role === Atspi.Role.TERMINAL) {
+                if (editable)
+                    this.target = {sender, path};
                 this.onFocus('on');
-            else
+            } else
                 this.onFocus('off');
         } catch {
             // Widgets can disappear before either asynchronous reply arrives.
         }
     }
 
+    // For clients bypassing Wayland text-input, write only to the focused
+    // editable object. Never read text or delete a selection to emulate IME.
+    async insert(word, stillFocused) {
+        const target = this.target;
+        if (!target)
+            return false;
+        const call = (iface, method, params) => this.call(this.bus, target.sender,
+            target.path, iface, method, params, 500);
+        const text = 'org.a11y.atspi.Text';
+        const [cursor, selected, states] = await Promise.all([
+            call('org.freedesktop.DBus.Properties', 'Get', new GLib.Variant('(ss)', [text, 'CaretOffset'])),
+            call(text, 'GetNSelections'),
+            call('org.a11y.atspi.Accessible', 'GetState'),
+        ]);
+        const position = cursor.get_int32();
+        if (target !== this.target || !stillFocused() || position < 0 || selected ||
+            !(states[0] & (1 << Atspi.StateType.FOCUSED)))
+            return false;
+        const ok = await call('org.a11y.atspi.EditableText', 'InsertText',
+            new GLib.Variant('(isi)', [position, word, new TextEncoder().encode(word).length]));
+        // GTK may leave its caret before the inserted text. AT-SPI caret
+        // offsets count characters, while InsertText takes a byte length.
+        if (ok && this.target === target && stillFocused()) {
+            await call(text, 'SetCaretOffset', new GLib.Variant('(i)', [position + [...word].length]))
+                .catch(() => {}); // The text has already been committed.
+        }
+        return ok;
+    }
+
     destroy() {
+        this.target = null;
         this.serial++;
         this.cancel.cancel();
         if (this.bus) {

@@ -3,8 +3,8 @@ import GLib from 'gi://GLib';
 import {Decoder, PageIndex} from './core.js';
 
 export function openDictionary(dir) {
-    const pages = JSON.parse(new TextDecoder().decode(dir.get_child('t9.pages').load_contents(null)[1]));
-    const file = dir.get_child('t9.idx').read(null);
+    const pages = JSON.parse(new TextDecoder().decode(dir.get_child('wx.pages').load_contents(null)[1]));
+    const file = dir.get_child('wx.idx').read(null);
     const stream = Gio.BufferedInputStream.new_sized(file, 8192);
     const text = new TextDecoder();
     const decoder = new Decoder(new PageIndex(pages, (offset, length) => {
@@ -17,7 +17,7 @@ export function openDictionary(dir) {
             if (!stream.fill(length - stream.get_available(), null))
                 throw new Error('Truncated PadKeys index');
         }
-        return text.decode(stream.peek_buffer());
+        return text.decode(stream.peek_buffer().subarray(0, length));
     }));
     return {decoder, stream};
 }

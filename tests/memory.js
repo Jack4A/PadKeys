@@ -52,7 +52,10 @@ async function memoryTest(ext) {
     if (GLib.getenv('MEMORY_SHORT') === '1') {
         for (const code of ['64426', '94664486']) {
             for (let end = 1; end <= code.length; end++) {
-                ext.decoder.decode(code.slice(0, end));
+                if (GLib.getenv('MEMORY_CANDIDATES') === '1')
+                    ext.digits(code.slice(0, end));
+                else
+                    ext.decoder.decode(code.slice(0, end));
                 await wait(160);
             }
         }
@@ -64,13 +67,16 @@ async function memoryTest(ext) {
         }
     }
     await measure('decoded');
-    ext.layout = 'full';
-    ext.draw();
-    await measure('full');
+    if (GLib.getenv('MEMORY_NINE_ONLY') !== '1') {
+        ext.clearCode();
+        ext.layout = 'full';
+        ext.draw();
+        await measure('full');
+    }
     ext.dismiss();
     await measure('hidden');
     if (ext.kb.visible || ext.blur || ext.buttons || ext.bar || ext.spell ||
-        ext.decoder || ext.indexStream || ext.body.get_n_children())
+        ext.decoder || ext.indexStream || ext.choices.length || ext.code || ext.body.get_n_children())
         throw new Error('PadKeys retained controls, blur or T9 resources after hiding');
     if (natural) {
         await wait(5000);

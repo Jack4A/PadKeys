@@ -1,80 +1,162 @@
 #!/usr/bin/env python3
-"""Compile the locally installed WowType dictionary to a sorted ASCII index."""
-from collections import defaultdict
-from pathlib import Path
+"""Compile Wanxiang Lite to paged, local nine-key lookups."""
+import hashlib
+import itertools
 import json
 import math
+import os
+from pathlib import Path
 import re
+import shutil
+import sqlite3
 import sys
+import tempfile
+import urllib.request
+import zipfile
 
-ALPHABET = "abcdefghijklmnopqrstuvwxyz"
-T9 = str.maketrans(ALPHABET, "22233344455566677778889999")
+VERSION = 'v18.4.1'
+URL = f'https://github.com/amzxyz/rime-wanxiang/releases/download/{VERSION}/rime-wanxiang-lite.zip'
+SHA256 = '5da07fe83b286e389ba1aa936f392e69e3599ee1d72e0762944d4285dee562a8'
+KEYS = str.maketrans('abcdefghijklmnopqrstuvwxyz', '22233344455566677778889999', ' ')
+TABLES = ('zi', 'jichu', 'duoyin', 'diming', 'mingren', 'yiren')
+PAGE = 8192
 
-# Each extra fragment pays a boundary cost. Otherwise very common single
-# syllables can outscore a complete word with the same T9 digits.
-SCALE = 1_000_000_000
-PHRASES = Path(__file__).with_name("t9-phrases.txt")
+
+def verify(path):
+    with path.open('rb') as stream:
+        if hashlib.file_digest(stream, 'sha256').hexdigest() != SHA256:
+            raise ValueError(f'万象 Lite {VERSION} 校验失败，请检查 {path}')
 
 
-def add_phrases(best):
-    seen = set()
-    for line in PHRASES.read_text(encoding="utf-8").splitlines():
-        py = line.partition("#")[0].strip()
-        if not py:
+def archive():
+    override = os.getenv('PADKEYS_WANXIANG_ZIP')
+    cache = Path(os.getenv('XDG_CACHE_HOME') or Path.home() / '.cache') / 'padkeys'
+    path = Path(override) if override else cache / f'wanxiang-lite-{VERSION}.zip'
+    if override or path.exists():
+        verify(path)
+    else:
+        cache.mkdir(parents=True, exist_ok=True)
+        print('下载万象 Lite', VERSION, flush=True)
+        with tempfile.TemporaryDirectory(dir=cache) as work:
+            temp = Path(work) / 'download'
+            with urllib.request.urlopen(URL, timeout=60) as response, temp.open('wb') as out:
+                shutil.copyfileobj(response, out)
+            verify(temp)
+            temp.replace(path)
+    return path
+
+
+def table(z, name):
+    with z.open(f'dicts/{name}.dict.yaml') as stream:
+        for line in stream:
+            if line.strip() == b'...':
+                break
+        for line in stream:
+            if line.strip() and not line.startswith(b'#'):
+                yield line.decode().strip().split('\t')
+
+
+def entries(z, syllables):
+    abbrev = {word: code for word, code in table(z, 't9_abbrev') if code.isalpha() and code.isascii()}
+
+    def terms():
+        for line in Path(__file__).with_name('t9-phrases.txt').read_text().splitlines():
+            if line and not line.startswith('#'):
+                word, py = line.split('\t')
+                yield word, py, 3000000
+        for name in TABLES:
+            for row in table(z, name + '.lite'):
+                if len(row) == 3 and row[2].isdigit():
+                    yield row[0], row[1], int(row[2])
+
+    for word, py, freq in terms():
+        if not re.fullmatch('[a-z]+( [a-z]+)*', py) or not word.isalpha():
             continue
-        if not re.fullmatch("[a-z]+( [a-z]+){1,5}", py) or len(py.replace(" ", "")) > 26:
-            raise ValueError(f"九键补充词格式错误 {py}")
-        if py in seen:
-            raise ValueError(f"重复的九键补充词 {py}")
-        seen.add(py)
-        # A small conversational prior for ambiguous T9 input. Never
-        # reduce the original score or let the bonus grow unbounded.
-        freq = best.get(py, 0)
-        best[py] = max(freq, 500_000, min(3 * freq, 2_500_000))
+        code = py.translate(KEYS)
+        if len(code) > 32:
+            continue
+        parts = py.split()
+        if len(parts) == 1:
+            syllables.add(py)
+        cost = round(10 * math.log(1000000000 / (1 + freq)))
+        yield code, cost, py, word
+        if len(parts) == 1:
+            # A pinned syllable has its own longer list of homophones.
+            yield '0' + py, cost, py, word
+        # Reserve 0 and 1 for abbreviations and final-syllable predictions.
+        if word in abbrev and abbrev[word] == ''.join(p[0] for p in parts):
+            yield abbrev[word].translate(KEYS) + '0', cost, py, word
+        if freq >= 5000 or len(parts) == 1 and freq >= 100:
+            for n in range(1, len(parts[-1])):
+                yield code[:-n] + '1', cost + 5 * n, py, word
 
 
-def compile_index(source, dest):
-    best = {}
-    with source.open(encoding="utf-8") as data:
-        for row in data:
-            if row.startswith("#"):
-                continue
-            parts = row.rstrip().split("\t")
-            if len(parts) != 3 or not parts[-1].isdigit():
-                continue
-            py, _, count = parts
-            if len(py) > 26 or not re.fullmatch("[a-z]+( [a-z]+){0,5}", py):
-                continue
-            best[py] = max(best.get(py, 0), int(count))
-    if len(best) < 1000:
-        raise ValueError("无法解析 WowType 词库")
-    add_phrases(best)
-    rows = defaultdict(list)
-    for py, freq in best.items():
-        letters = py.replace(" ", "")
-        digits = letters.translate(T9)
-        # Negative log probability, in tenths. A multi-syllable word is
-        # usually preferable to the same sequence of independent characters.
-        cost = max(1, round(10 * math.log(SCALE / max(1, freq))))
-        rows[digits].append((cost, py))
-    # Bound reads on the Shell thread to one small block per cache miss.
-    # Keep the sorted index byte-compatible with version 2.
-    pages = []
-    with dest.open("wb") as out:
-        for digits in sorted(rows):
-            values = sorted(rows[digits])
-            # Always retain every single syllable, even when it is rare.
-            payload = [f"{cost}:{py}" for i, (cost, py) in enumerate(values)
-                       if i < 12 or " " not in py]
-            line = (digits + "\t" + ",".join(payload) + "\n").encode("ascii")
-            if not pages or pages[-1][2] + len(line) > 8192:
-                pages.append([digits, out.tell(), 0])
-            pages[-1][2] += len(line)
-            out.write(line)
-    dest.with_suffix(".pages").write_text(
-        json.dumps(pages, separators=(",", ":")), encoding="ascii")
-    print(f"已生成 {len(rows):,} 组九键编码")
+def pack(code, group):
+    pinned = code.startswith('0')
+    seen = set()
+    counts = {}
+    line = bytearray(code.encode() + b'\t')
+    for _, cost, py, word in group:
+        if (py, word) in seen or (not pinned and len(seen) >= 24 and counts.get(py, 0) >= 6):
+            continue
+        item = f'{cost}:{py}:{word},'.encode()
+        if len(line) + len(item) > PAGE or len(seen) >= (192 if pinned else 96):
+            break
+        line.extend(item)
+        seen.add((py, word))
+        counts[py] = counts.get(py, 0) + 1
+    line[-1] = 10
+    return line
 
 
-if __name__ == "__main__":
-    compile_index(Path("/usr/share/wowtype/lexicon.tsv"), Path(sys.argv[1]))
+def write_index(rows, dest, syllables):
+    roots, directory = [], []
+    block = bytearray()
+    count = 0
+    with dest.open('wb') as stream:
+        def flush(last=False):
+            directory.append([first, stream.tell(), len(block)])
+            stream.write(block)
+            block.clear()
+            if len(directory) == 128 or last:
+                data = (json.dumps(directory, separators=(',', ':')) + '\n').encode()
+                assert len(data) <= PAGE
+                roots.append([directory[0][0], stream.tell(), len(data)])
+                stream.write(data)
+                directory.clear()
+
+        for code, group in itertools.groupby(rows, key=lambda row: row[0]):
+            line = pack(code, group)
+            if len(block) + len(line) > PAGE:
+                flush()
+            if not block:
+                first = code
+            block.extend(line)
+            count += 1
+        if block:
+            flush(last=True)
+    if not roots or not syllables:
+        raise ValueError('缺少万象拼音数据')
+    dest.with_suffix('.pages').write_text(json.dumps(
+        dict(roots=roots, syllables=sorted(syllables)), separators=(',', ':')))
+    print(count, '组九键编码，索引', dest.stat().st_size, '字节')
+
+
+def compile_index(dest):
+    path = archive()
+    syllables = set()
+    with tempfile.TemporaryDirectory(dir=dest.parent) as work:
+        db = sqlite3.connect(Path(work) / 'sort.db')
+        try:
+            db.executescript('PRAGMA temp_store=FILE; PRAGMA journal_mode=OFF; '
+                             'CREATE TABLE terms(code TEXT,cost INTEGER,py TEXT,word TEXT);')
+            with zipfile.ZipFile(path) as z:
+                db.executemany('INSERT INTO terms VALUES(?,?,?,?)', entries(z, syllables))
+            rows = db.execute('SELECT * FROM terms ORDER BY code,cost,rowid')
+            write_index(rows, dest, syllables)
+        finally:
+            db.close()
+
+
+if __name__ == '__main__':
+    compile_index(Path(sys.argv[1]))

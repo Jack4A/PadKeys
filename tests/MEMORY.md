@@ -2,7 +2,26 @@
 
 测试机为 ARM64 平板，使用 GNOME Shell 50、Wayland、Fcitx 5 和 WowType。对照组为 [V3](https://github.com/Jack4A/PadKeys/commit/4a2bf281ce35347c4627550dd9dc073b31fb1c28)。测试不会安装扩展，也不会向当前桌面发送按键。
 
-## 收起后的内存
+## V4 万象九键
+
+在独立 GNOME 50 会话中，先打开 26 键，再切到九键，按 160 毫秒间隔回放“你好”和“中国”的 13 次按键并实际更新候选栏，然后直接收起。每轮均未强制垃圾回收。下表是 GNOME Shell 的 PSS 相对本轮启用前的增量，单位为 MiB。
+
+| 阶段 | 第 1 轮 | 第 2 轮 | 第 3 轮 |
+| --- | ---: | ---: | ---: |
+| 空九键 | 1.17 | 0.32 | 3.91 |
+| 输入并显示候选 | 1.38 | 0.47 | 4.06 |
+| 刚收起 | 1.39 | 0.51 | 4.08 |
+| 收起约 5 秒后 | 5.95 | 4.82 | 6.55 |
+| 停用扩展 | 6.16 | 4.96 | 6.94 |
+
+与同轮空九键相比，解码并显示候选增加 212、155、155 KiB。收起时测试检查控件、解码器和索引流均已释放。整个 Shell 的 PSS 包含桌面活动与缓存，停用后仍可能增长。另一次 10 秒隐藏待机测试中，设备检测、工具栏、模式查询、绘制和打开词库的回调次数均为零。
+
+```bash
+dir="$HOME/.local/share/gnome-shell/extensions/padkeys@local.jack"
+MEMORY=1 MEMORY_NATURAL=1 MEMORY_SHORT=1 MEMORY_CANDIDATES=1 MEMORY_NINE_ONLY=1 bash tests/desktop.sh "$dir/wx.idx"
+```
+
+## 旧版 V4 收起后的内存
 
 每个数字都是隔离桌面中 GNOME Shell 的 PSS 相对于本轮启用前的变化量，单位为 MiB。它会受桌面本身的缓存和回收影响，偶尔会出现负值。测试脚本会检查收起时的按键、候选栏、模糊效果、解码器和索引文件是否已释放。
 
@@ -46,17 +65,17 @@
 
 ```bash
 dir="$HOME/.local/share/gnome-shell/extensions/padkeys@local.jack"
-node tests/core.mjs "$dir/t9.idx"
+node tests/core.mjs "$dir/wx.idx"
 gjs -m tests/dictionary.js "$dir"
-MEMORY=1 bash tests/desktop.sh "$dir/t9.idx"
-MEMORY=1 MEMORY_NATURAL=1 MEMORY_SHORT=1 bash tests/desktop.sh "$dir/t9.idx"
-MEMORY=1 MEMORY_NATURAL=1 bash tests/desktop.sh "$dir/t9.idx"
-IDLE=1 bash tests/desktop.sh "$dir/t9.idx"
-SIZE=1440x1024 ANIMATIONS=true bash tests/desktop.sh "$dir/t9.idx"
-NATIVE=true SCHEME=prefer-dark SIZE=940x1310 MODULE=ibus bash tests/desktop.sh "$dir/t9.idx"
+MEMORY=1 bash tests/desktop.sh "$dir/wx.idx"
+MEMORY=1 MEMORY_NATURAL=1 MEMORY_SHORT=1 bash tests/desktop.sh "$dir/wx.idx"
+MEMORY=1 MEMORY_NATURAL=1 bash tests/desktop.sh "$dir/wx.idx"
+IDLE=1 bash tests/desktop.sh "$dir/wx.idx"
+SIZE=1440x1024 ANIMATIONS=true bash tests/desktop.sh "$dir/wx.idx"
+NATIVE=true SCHEME=prefer-dark SIZE=940x1310 MODULE=ibus bash tests/desktop.sh "$dir/wx.idx"
 ```
 
-用 V3 对照时，将本分支的 `tests` 和 V3 的 `extension` 复制到同一临时目录，仅运行其中的 `MEMORY=1` 测试。Rust 对照组在 ARM64 Linux 上使用已安装的 musl 目标和 rust-lld 编译。
+下方 Rust 原型只支持旧版 WowType 数字索引。复现旧实验需要使用 [4e98fd1 的完整代码](https://github.com/Jack4A/PadKeys/tree/4e98fd1)，并用该版本的 build.py 生成 t9.idx。用 V3 对照时，将旧版的 `tests` 和 V3 的 `extension` 复制到同一临时目录，仅运行其中的 `MEMORY=1` 测试。Rust 对照组在 ARM64 Linux 上使用已安装的 musl 目标和 rust-lld 编译。
 
 ```bash
 work=$(mktemp -d)

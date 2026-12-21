@@ -52,11 +52,11 @@ async function runTest(ext) {
         throw new Error('Unexpected nine-key punctuation row');
     await capture('nine-empty');
     await tap(['t9','t4','t6','t6','t4','t4','t8','t6']);
-    log('paged', !!ext.indexStream && ext.decoder.data.blocks.size <= 32);
+    log('paged', !!ext.indexStream && ext.decoder.data.blocks.size <= 16 && ext.decoder.data.directories.size <= 4);
     await capture('nine');
     await poke(ext.bar.get_child_at_index(1));
     await sleep(360);
-    // Verify real WowType candidates as well as the digit-to-Pinyin layer.
+    // Verify local Hanzi and readings without a second conversion by WowType.
     if (GLib.getenv('T9_CHECK') === '1') {
         for (const [code, py, word] of [
             ['962464', 'wo ai ni', '我爱你'], ['943943', 'xie xie', '谢谢'],
@@ -64,12 +64,27 @@ async function runTest(ext) {
             ['5485426', 'jiu jian', '九键'], ['6442662', 'ni hao ma', '你好吗'],
         ]) {
             await tap([...code].map(digit => 't' + digit));
-            const choices = panel()?.table ?? [];
-            log('t9', code, ext.spellings[0], JSON.stringify(choices.slice(0, 6)));
-            if (ext.spellings[0] !== py || !choices.includes(word))
+            const choices = ext.choices.map(c => c.word);
+            log('t9', code, ext.choices[0]?.py, JSON.stringify(choices.slice(0, 6)));
+            if (ext.choices[0]?.py !== py || choices[0] !== word || panel()?.showLookupTable)
                 throw new Error('Missing T9 candidate ' + word);
             await tap(['clear']);
         }
+        const sound = py => ext.spell.get_children().find(button => button.label === py);
+        await tap(['t6', 't4']);
+        await poke(sound('mi'));
+        if (ext.choices[0]?.word !== '米' || ext.pins[0] !== 'mi')
+            throw new Error('Failed to pin mi');
+        await tap(['BackSpace']);
+        if (ext.code !== '64' || ext.pins.length)
+            throw new Error('Backspace must unpin before deleting digits');
+        await poke(sound('ni'));
+        await tap(['sep', 't4', 't2', 't6']);
+        if (ext.choices[0]?.word !== '你好' || ext.breaks[0] !== 2)
+            throw new Error('Failed to retain a pin across new taps');
+        await tap(['clear']);
+        await tap(['t9', 't9', 'space']);
+        log('t9-pins', !ext.code && !ext.pins.length && !ext.breaks.length);
     }
     await poke(ext.switches.get_child_at_index(2));
     await tap(['lang','Shift','a','b','c','BackSpace']);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import {Decoder, PageIndex, encode, hasKeyboard} from '../extension/core.js';
+import {open} from './open.mjs';
+import {encode, hasKeyboard} from '../extension/core.js';
 import {layouts, shifted} from '../extension/layouts.js';
 
 const pad = `N: Name="OnePlus Pad 2 Pro Keyboard"
@@ -27,48 +27,49 @@ assert.equal(bottom[0], 'Ctrl');
 assert.equal(bottom[bottom.indexOf('space') + 1], 'Ctrl_R');
 assert.equal(shifted['1'], '!');
 assert.equal(shifted['/'], '?');
-const data = fs.readFileSync(process.argv[2], 'ascii');
-const decoder = new Decoder(data);
-for (const py of ['ni hao', 'zhong guo', 'shu ru fa', 'jin tian tian qi hen hao', 'zai jian']) {
-    const code = encode(py);
-    assert.equal(decoder.decode(code)[0], py);
+const {decoder, close} = open(process.argv[2]);
+const query = (py, pins, breaks) => decoder.query(encode(py), pins, breaks);
+for (const [py, word] of [
+    ['ni hao', '你好'], ['zhong guo', '中国'], ['shu ru fa', '输入法'],
+    ['jin tian tian qi hen hao', '今天天气很好'], ['zai jian', '再见'],
+    ['wo ai ni', '我爱你'], ['xie xie', '谢谢'], ['wo xiang qu bei jing', '我想去北京'],
+    ['jiu jian', '九键'], ['shou', '手'], ['wo men ming tian jian', '我们明天见'],
+]) {
+    const first = query(py).choices[0];
+    assert.equal(first.py, py);
+    assert.equal(first.word, word);
 }
-for (const py of ['wo ai ni', 'xie xie', 'wo xiang qu bei jing', 'jiu jian']) {
-    assert.ok(decoder.decode(encode(py)).includes(py));
+assert.deepEqual(query('ni hao').sounds, ['ni', 'mi']);
+assert.equal(query('ni hao', ['mi']).choices[0].word, '米糕');
+assert.equal(query('ni hao', ['ni', 'hao']).choices[0].word, '你好');
+assert.equal(query('wan an', ['zao']).choices[0].word, '早安');
+assert.equal(query('xie xie', ['zhe']).choices[0].word, '这些');
+assert.ok(query('xi an', [], [2]).choices.every(c => c.py.split(' ')[0].length === 2));
+assert.ok(query('ni').choices.slice(0, 5).some(c => c.word === '你好'));
+assert.equal(decoder.query('99').choices[0].word, '谢谢');
+assert.ok(decoder.query('6442').choices.some(c => c.word === '你好'));
+assert.equal(decoder.query('57').choices[0].word, '就是');
+for (const [code, sounds] of decoder.sounds) {
+    for (const py of sounds) {
+        const {choices} = decoder.query(code, [py]);
+        assert.ok(choices.length && choices.every(c => c.py === py));
+    }
 }
 for (const sample of ['64426', '94664486', '22222222', '99999999', '24824724788426424646']) {
+    const saved = [];
     for (let i = 1; i <= sample.length; i++) {
         const code = sample.slice(0, i);
-        const words = decoder.decode(code);
-        assert.ok(words.length);
-        assert.ok(words.every(w => encode(w) === code));
+        const {choices} = decoder.query(code);
+        assert.ok(choices.length, code);
+        assert.equal(new Set(choices.map(c => c.word)).size, choices.length);
+        saved.push(choices);
     }
+    for (let i = sample.length; i > 0; i--)
+        assert.deepEqual(decoder.query(sample.slice(0, i)).choices, saved.pop());
 }
-assert.deepEqual(decoder.decode(''), []);
-console.log('PASS · 键盘识别、键位、拼音解码及重码选择');
-
-const pages = JSON.parse(fs.readFileSync(process.argv[2].replace(/\.idx$/, '.pages'), 'ascii'));
-const directory = new PageIndex(pages, (offset, length) => data.slice(offset, offset + length));
-const paged = new Decoder(directory);
-let next = 0;
-for (const [key, offset, length] of pages) {
-    assert.equal(offset, next);
-    assert.ok(length <= 8192);
-    assert.ok(data.startsWith(key + '\t', offset));
-    assert.deepEqual(paged.lookup(key), decoder.lookup(key));
-    next += length;
-}
-assert.equal(next, data.length);
-assert.ok(directory.blocks.size <= 32);
-assert.ok(paged.cache.size <= 512);
-for (const code of ['64426', '94664486', '24824724788426424646', '64427', '644', '64426']) {
-    for (let i = 1; i <= code.length; i++) {
-        const partial = code.slice(0, i);
-        assert.deepEqual(paged.decode(partial), new Decoder(data).decode(partial));
-    }
-    for (let i = code.length - 1; i >= 0; i--) {
-        const partial = code.slice(0, i);
-        assert.deepEqual(paged.decode(partial), new Decoder(data).decode(partial));
-    }
-}
-console.log('PASS · 分页边界、缓存上限和连续输入退格');
+for (const invalid of ['', '01', '64x', '6'.repeat(33)])
+    assert.deepEqual(decoder.decode(invalid), []);
+assert.ok(decoder.data.blocks.size <= 16 && decoder.data.directories.size <= 4);
+assert.ok(decoder.cache.size <= 128);
+close();
+console.log('PASS · 键盘识别、按键、万象九键、锁音、分词、简码、退格和缓存上限');

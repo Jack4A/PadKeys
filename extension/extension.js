@@ -464,9 +464,11 @@ export default class PadKeys extends Extension {
 
     clearCode() {
         this.code = '';
-        this.spellings = [];
-        this.selected = 0;
-        this.sent = '';
+        this.pins = [];
+        this.breaks = [];
+        this.choices = [];
+        this.sounds = [];
+        this.committing = false;
         this.spellPage = 0;
     }
 
@@ -605,7 +607,7 @@ export default class PadKeys extends Extension {
         this.stopRepeat();
         const layout = this.page ?? (this.numeric ? 'symbols' :
             this.privateField && this.layout === 'nine' ? 'abc' : this.layout);
-        if (layout !== 'nine')
+        if (layout !== 'nine' || !this.chinese)
             this.dropData();
         if (layout === this.drawnLayout) {
             this.labels();
@@ -693,13 +695,16 @@ export default class PadKeys extends Extension {
 
     toolbar() {
         const im = panel();
-        const words = !this.privateField && im?.showLookupTable ? im.table : [];
-        if (this.words !== im?.table) {
-            this.words = im?.table;
+        const local = this.code && this.chinese && this.drawnLayout === 'nine';
+        const table = local ? this.choices : im?.table;
+        const words = local ? table.map(item => item.word)
+            : !this.privateField && im?.showLookupTable ? table : [];
+        if (this.words !== table) {
+            this.words = table;
             this.wordPage = 0;
         }
         const state = JSON.stringify([this.width, this.mode, words, im?.cursor, this.code,
-            this.selected, this.spellPage, this.pending, this.sent]);
+            this.pins, this.breaks, this.spellPage, this.pending]);
         if (state === this.barState)
             return;
         this.barState = state;
@@ -724,20 +729,25 @@ export default class PadKeys extends Extension {
                 this.clearCode();
                 this.keys.clear();
                 this.page = null;
+                if (id === 'nine' && this.layout !== id && im?.showLookupTable)
+                    this.send('Escape');
                 this.layout = id;
                 try { GLib.file_set_contents(this.store, id); } catch (e) { console.warn(e); }
                 this.draw();
             }, false, this.switches);
         }
         if (words.length) {
-            const limit = Math.max(2, Math.floor((this.width - 400) / 86));
+            const unit = local ? Math.max(86, ...words.map(w => 24 + w.length * 20)) : 86;
+            const limit = Math.max(1, Math.floor((this.width - 400) / unit));
             const page = this.wordPage ?? 0;
             const start = page * limit < words.length ? page * limit : 0;
             words.slice(start, start + limit).forEach((word, offset) => {
                 const i = start + offset;
-                tool(word, 'pk-word' + (i === Math.max(0, im.cursor) ? ' pk-first' : ''), () => {
-                    this.clearCode();
-                    im.selectCandidate(i);
+                tool(word, 'pk-word' + (i === (local ? 0 : Math.max(0, im.cursor)) ? ' pk-first' : ''), () => {
+                    if (local)
+                        this.commitChoice(i);
+                    else
+                        im.selectCandidate(i);
                 }, true);
             });
             for (const [title, direction] of [['‹', 'Up'], ['›', 'Down']])
@@ -748,7 +758,7 @@ export default class PadKeys extends Extension {
                         this.wordPage = target;
                         this.barState = null;
                         this.toolbar();
-                    } else {
+                    } else if (!local) {
                         this.wordPage = 0;
                         im.emit('LookupTablePage' + direction);
                     }
@@ -779,14 +789,30 @@ export default class PadKeys extends Extension {
                 slot(id, '', () => this.press(id));
             return;
         }
-        slot(this.code.slice(-16), 'pk-code', () => {}, false);
-        const n = Math.max(2, Math.min(6, Math.floor((this.width - 215) / (90 + this.code.length * 5))));
+        const fixed = this.pins.join('').length;
+        const digits = [...this.code].map((d, i) => d + (this.breaks.includes(i + 1) ? "'" : '')).join('');
+        slot(digits.slice(-16), 'pk-code', () => {}, false);
+        const reading = this.choices[0]?.py ?? '';
+        if (reading && (fixed || reading.includes(' ')))
+            slot(reading.length > 24 ? '…' + reading.slice(-23) : reading, 'pk-first',
+                () => {
+                    if (this.pins.length) {
+                        this.pins.pop();
+                        this.digits(this.code);
+                    }
+                }, false);
+        if (fixed === this.code.length)
+            return;
+        const n = Math.max(2, Math.min(6, Math.floor((this.width - 450) / 85)));
         const start = n * this.spellPage;
-        this.spellings.slice(start, start + n).forEach((s, i) =>
-            slot(s, i + start === this.selected ? 'pk-on' : '', () => this.choose(i + start)));
-        if (this.spellings.length > n)
+        this.sounds.slice(start, start + n).forEach(py =>
+            slot(py, py === reading.split(' ')[this.pins.length] ? 'pk-on' : '', () => {
+                this.pins.push(py);
+                this.digits(this.code);
+            }));
+        if (this.sounds.length > n)
             slot('换一组', '', () => {
-                this.spellPage = (this.spellPage + 1) % Math.ceil(this.spellings.length / n);
+                this.spellPage = (this.spellPage + 1) % Math.ceil(this.sounds.length / n);
                 this.toolbar();
             }, false);
     }
@@ -797,7 +823,7 @@ export default class PadKeys extends Extension {
         this.send(id, terminal && ['a', 'c', 'v'].includes(id) ? ['Ctrl', 'Shift'] : ['Ctrl']);
     }
 
-    // Inject only through Mutter's virtual keyboard. No /dev/uinput access
+    // Physical-style keys go through Mutter. No /dev/uinput access
     // or clipboard replacement is necessary, even for XWayland clients.
     chord(id, modifiers) {
         const base = Object.keys(shifted).find(k => shifted[k] === id);
@@ -842,40 +868,64 @@ export default class PadKeys extends Extension {
         this.toolbar();
     }
 
-    choose(index) {
-        const next = (this.spellings[index] ?? '').replaceAll(' ', '');
-        this.selected = index;
-        // Replace only our own preedit. Never synthesize BackSpace to
-        // re-segment a sequence, as it might delete committed text.
-        if (this.sent && !next.startsWith(this.sent)) {
-            this.send('Escape');
-            this.sent = '';
+    async commitChoice(index, suffix = '') {
+        const choice = this.choices[index];
+        if (!choice || this.committing || !this.chinese)
+            return;
+        const choices = this.choices;
+        const target = global.display.focus_window;
+        const current = () => this.active && this.kb.visible && this.chinese &&
+            target === global.display.focus_window && choices === this.choices;
+        const word = choice.word + suffix;
+        if (Main.inputMethod.currentFocus) {
+            Main.inputMethod.commit(word);
+        } else {
+            this.committing = true;
+            let ok = false;
+            try {
+                ok = await this.listener.insert(word, () => current() && !Main.inputMethod.currentFocus);
+            } catch { /* Client disappeared or lacks EditableText. */ }
+            if (this.choices === choices)
+                this.committing = false;
+            if (!current())
+                return;
+            if (!ok) {
+                Main.notify('平板键盘', '无法插入九键候选。请取消文本选区，或切换到 26 键输入。');
+                return;
+            }
         }
-        for (const ch of next.slice(this.sent.length))
-            this.send(ch);
-        this.sent = next;
+        this.clearCode();
         this.toolbar();
     }
 
     digits(code) {
         if (code.length > 32)
             return;
+        if (!code) {
+            this.clearCode();
+            this.toolbar();
+            return;
+        }
         try {
             this.loadData();
-            this.spellings = this.decoder.decode(code);
+            const {choices, sounds} = this.decoder.query(code, this.pins, this.breaks);
+            this.choices = choices;
+            this.sounds = sounds;
         } catch (err) {
+            this.clearCode();
             this.dropData();
+            this.toolbar();
             console.warn('PadKeys: 无法读取九键索引', err);
             Main.notify('平板键盘', '九键索引不可用，请重新运行安装程序。');
             return;
         }
         this.code = code;
         this.spellPage = 0;
-        this.choose(0);
+        this.toolbar();
     }
 
     press(id) {
-        if (this.switching)
+        if (this.switching || this.committing)
             return;
         if (/^t[2-9]$/.test(id)) {
             if (this.chinese)
@@ -892,7 +942,15 @@ export default class PadKeys extends Extension {
         }
         this.finishEnglish();
         if (id === 'BackSpace' && this.code) {
-            this.digits(this.code.slice(0, -1));
+            if (this.breaks.at(-1) === this.code.length) {
+                this.breaks.pop();
+                this.digits(this.code);
+            } else if (this.pins.join('').length === this.code.length) {
+                this.pins.pop();
+                this.digits(this.code);
+            } else {
+                this.digits(this.code.slice(0, -1));
+            }
             return;
         }
         if (id === 'clear' && !this.chinese)
@@ -911,24 +969,39 @@ export default class PadKeys extends Extension {
             return;
         }
         if (['123', 'more', 'back'].includes(id)) {
+            this.clearCode();
             this.page = id === '123' ? 'symbols' : id === 'more' ? 'more' : this.layout;
             this.draw();
             return;
         }
         if (id === 'lang') {
             this.clearCode();
+            this.toolbar();
             this.modeUpdate(this.mode === 'en' ? 'zh' : 'en');
             return;
         }
         if (id === 'clear') {
-            if (this.sent || panel()?.showLookupTable)
+            if (!this.code && panel()?.showLookupTable)
                 this.send('Escape');
             this.clearCode();
             this.toolbar();
             return;
         }
+        if (id === 'sep' && this.chinese) {
+            if (this.code && !this.breaks.includes(this.code.length) &&
+                this.decoder.lattice(this.code, this.pins, this.breaks).complete) {
+                this.breaks.push(this.code.length);
+                this.digits(this.code);
+            }
+            return;
+        }
+        if (this.code) {
+            const suffix = ({space: '', Return: '', ',': '，', '.': '。', '?': '？'})[id] ?? id;
+            this.commitChoice(0, suffix);
+            return;
+        }
         if (id === 'sep')
-            id = this.chinese ? "'" : '1';
+            id = '1';
         this.clearCode();
         this.send(id, this.consumeModifiers(id));
         this.labels();

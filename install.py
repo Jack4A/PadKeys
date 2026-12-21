@@ -13,7 +13,7 @@ from build import compile_index
 source = Path(__file__).resolve().parent / "extension"
 uuid = json.loads((source / "metadata.json").read_text())["uuid"]
 target = Path(GLib.get_user_data_dir()) / "gnome-shell" / "extensions" / uuid
-files = ["core.js", "dictionary.js", "extension.js", "layouts.js", "stylesheet.css", "focus.js", "metadata.json"]
+files = ["core.js", "dictionary.js", "extension.js", "layouts.js", "stylesheet.css", "focus.js", "metadata.json", "NOTICE"]
 settings = Gio.Settings.new("org.gnome.shell")
 
 
@@ -35,13 +35,13 @@ def install():
         raise RuntimeError("扩展目录是符号链接，无法直接更新")
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".padkeys-") as temp:
         staging = Path(temp)
-        compile_index(Path("/usr/share/wowtype/lexicon.tsv"), staging / "t9.idx")
+        compile_index(staging / "wx.idx")
         for file in files:
             shutil.copyfile(source / file, staging / file)
         if not target.exists():
             staging.rename(target)
         else:
-            for file in files + ["t9.idx", "t9.pages"]:
+            for file in files + ["wx.idx", "wx.pages"]:
                 (staging / file).replace(target / file)
     # Retire only PadKeys' former standalone focus listener.
     (target / "focus.py").unlink(missing_ok=True)
@@ -53,7 +53,7 @@ def install():
 def uninstall():
     enable(False)
     if target.is_dir() and not target.is_symlink():
-        for file in files + ["t9.idx", "t9.pages", "focus.py"]:
+        for file in files + ["wx.idx", "wx.pages", "t9.idx", "t9.pages", "focus.py"]:
             (target / file).unlink(missing_ok=True)
         if not any(target.iterdir()):
             target.rmdir()

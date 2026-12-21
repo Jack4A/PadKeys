@@ -1,105 +1,104 @@
-# 九键拼音补充表。每行一组无声调拼音，音节之间用空格分隔。
-# 只调整数字到拼音的排序，不指定或替换 WowType 的汉字候选。
+# 九键常用词。每行用制表符分隔汉字和无声调拼音。
 
 # 问候和简短回复
-ni hao
-ni hao ma
-zai ma
-hai zai ma
-ni zai ma
-zai bu zai
-zai gan ma
-ni zai gan ma
-ni zai na li
-zao an
-wan an
-zao shang hao
-wan shang hao
-wan dian jian
-ming tian jian
-hui tou jian
-hao de
-hao a
-hao ba
-ke yi ma
-ni ke yi ma
-you kong ma
-you shi ma
-fang bian ma
-you shi jian ma
-chi fan le ma
-shui le ma
-dao jia le ma
-zen me la
-zen me hui shi
-zen me ban
-mei shi ba
-mei wen ti
-bu hao yi si
-xie xie
-xie xie ni
-bu yong xie
-bu ke qi
-mei guan xi
-dui bu qi
-xin ku le
-shou dao le
-wo zhi dao le
-wo bu zhi dao
-wo ye shi
-wo ai ni
-wo xiang ni
-wo xiang qu
-wo kan kan
-wo kan yi xia
-wo lai le
-wo hui lai le
-wo dao le
-wo dao jia le
-zai lu shang
-ma shang dao
-deng wo yi xia
-deng yi xia
-shao deng yi xia
-yi hui er
-yi hui er jian
-gei wo fa yi xia
-fa ge wei zhi
-da dian hua
-hui dian hua
+你好	ni hao
+你好吗	ni hao ma
+在吗	zai ma
+还在吗	hai zai ma
+你在吗	ni zai ma
+在不在	zai bu zai
+在干嘛	zai gan ma
+你在干嘛	ni zai gan ma
+你在哪里	ni zai na li
+晚安	wan an
+早安	zao an
+早上好	zao shang hao
+晚上好	wan shang hao
+晚点见	wan dian jian
+明天见	ming tian jian
+回头见	hui tou jian
+好的	hao de
+好啊	hao a
+好吧	hao ba
+可以吗	ke yi ma
+你可以吗	ni ke yi ma
+有空吗	you kong ma
+有事吗	you shi ma
+方便吗	fang bian ma
+有时间吗	you shi jian ma
+吃饭了吗	chi fan le ma
+睡了吗	shui le ma
+到家了吗	dao jia le ma
+怎么啦	zen me la
+怎么回事	zen me hui shi
+怎么办	zen me ban
+没事吧	mei shi ba
+没问题	mei wen ti
+不好意思	bu hao yi si
+谢谢	xie xie
+谢谢你	xie xie ni
+不用谢	bu yong xie
+不客气	bu ke qi
+没关系	mei guan xi
+对不起	dui bu qi
+辛苦了	xin ku le
+收到了	shou dao le
+我知道了	wo zhi dao le
+我不知道	wo bu zhi dao
+我也是	wo ye shi
+我爱你	wo ai ni
+我想你	wo xiang ni
+我想去	wo xiang qu
+我看看	wo kan kan
+我看一下	wo kan yi xia
+我来了	wo lai le
+我回来了	wo hui lai le
+我到了	wo dao le
+我到家了	wo dao jia le
+在路上	zai lu shang
+马上到	ma shang dao
+等我一下	deng wo yi xia
+等一下	deng yi xia
+稍等一下	shao deng yi xia
+一会儿	yi hui er
+一会儿见	yi hui er jian
+给我发一下	gei wo fa yi xia
+发个位置	fa ge wei zhi
+打电话	da dian hua
+回电话	hui dian hua
 
 # 手机、平板和输入法
-ping ban
-ping ban dian nao
-chu mo ping
-ping mu jian pan
-jiu jian
-quan ping
-jiu gong ge
-jiu jian pin yin
-jiu jian shu ru fa
-quan jian pan
-quan pin
-shu ru fa
-da zi
-ci ku
-hou xuan ci
-zhong ying wen
-qie huan
-an jian
-chang an
-yu yin shu ru
-fu zhi
-zhan tie
-jie tu
-chong qi
-kai yuan
-lian jie
-lan ya
-er ji
-chong dian
-shou ji hao
-yan zheng ma
-sao yi sao
-er wei ma
-you xi
+平板	ping ban
+平板电脑	ping ban dian nao
+触摸屏	chu mo ping
+屏幕键盘	ping mu jian pan
+九键	jiu jian
+全屏	quan ping
+九宫格	jiu gong ge
+九键拼音	jiu jian pin yin
+九键输入法	jiu jian shu ru fa
+全键盘	quan jian pan
+全拼	quan pin
+输入法	shu ru fa
+打字	da zi
+词库	ci ku
+候选词	hou xuan ci
+中英文	zhong ying wen
+切换	qie huan
+按键	an jian
+长按	chang an
+语音输入	yu yin shu ru
+复制	fu zhi
+粘贴	zhan tie
+截图	jie tu
+重启	chong qi
+开源	kai yuan
+链接	lian jie
+蓝牙	lan ya
+耳机	er ji
+充电	chong dian
+手机号	shou ji hao
+验证码	yan zheng ma
+扫一扫	sao yi sao
+二维码	er wei ma
+游戏	you xi

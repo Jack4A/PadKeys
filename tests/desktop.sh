@@ -27,10 +27,10 @@ Layout=
 PROFILE
 cp extension/* "$dest/"
 if [[ -n "${1:-}" ]]; then
-    cp "$1" "$dest/t9.idx"
-    cp "${1%.*}.pages" "$dest/t9.pages"
+    cp "$1" "$dest/wx.idx"
+    cp "${1%.*}.pages" "$dest/wx.pages"
 else
-    python3 build.py "$dest/t9.idx"
+    python3 build.py "$dest/wx.idx"
 fi
 if [[ ${MEMORY:-0} == 1 ]]; then
     export IDLE=1
@@ -88,7 +88,12 @@ if [[ ${IDLE:-0} == 1 ]]; then
 fi
 grep -E '^(ENTRY|CTRL)' "$HOME/client.log"
 test -f "$HOME/done"
-grep -q '^ENTRY 你好中国Ab$' "$HOME/client.log"
+if [[ ${T9_CHECK:-0} == 1 ]]; then
+    grep -q 'PKTEST t9-pins true' "$HOME/shell.log"
+    grep -q '^ENTRY 你好中国谢谢Ab$' "$HOME/client.log"
+else
+    grep -q '^ENTRY 你好中国Ab$' "$HOME/client.log"
+fi
 grep -q '^ENTRY x$' "$HOME/client.log"
 grep -q '^ENTRY xb$' "$HOME/client.log"
 grep -q '^ENTRY y$' "$HOME/client.log"

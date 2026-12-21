@@ -1,0 +1,13 @@
+PadKeys V4 · 九键输入
+
+wx.idx 和 wx.pages 为本地生成的万象拼音 Lite v18.4.1 衍生数据。
+原作者 amzxyz 与万象拼音贡献者，原作与衍生词库按 CC BY 4.0 提供。
+https://github.com/amzxyz/rime-wanxiang/releases/tag/v18.4.1
+https://creativecommons.org/licenses/by/4.0/
+改动包括选择词表、数字编码、去重、调整词频、增加常用词和分页索引。
+原作者未参与 PadKeys 的适配。
+
+九键解码参考青简输入法的公开设计，用 JavaScript 独立实现。
+https://github.com/qingjian-team/qingjian/blob/main/docs/design/nine-key.md
+PadKeys 源代码采用 GPL-3.0-or-later。
+https://github.com/Jack4A/PadKeys
