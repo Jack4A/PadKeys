@@ -4,7 +4,7 @@
 
 在 OnePlus Pad 2 Pro 上的 Ubuntu 26.04 测试。26 键和全键盘使用已有的 Fcitx 5、WowType 全拼和 Kimpanel。九键用万象词库在本机直接生成汉字候选。浅色和深色跟随 GNOME，支持背景模糊，并可沿用 Blur My Shell 的键盘效果。
 
-V4 默认使用 JavaScript（GJS），无需 Rust。可查看 [V3 回退分支](https://github.com/Jack4A/PadKeys/tree/v3) 和 [内存测量与 Rust 原型对照](tests/MEMORY.md)。
+V4 使用 JavaScript（GJS），无需 Rust。详见[内存测量与 Rust 原型对照](tests/MEMORY.md)。
 
 ![九键拼音](previews/nine.png)
 
@@ -28,16 +28,6 @@ cd PadKeys
 - 点选候选词，或按空格确认首选。在九键上按回车确认首选，26 键的回车由 WowType 处理。长按退格或方向键可连发。全键盘上的字母、数字、功能键也会保持按下状态，能否连发取决于系统和应用。
 - **右 Ctrl** 在空格右侧。手指按下立即发送 `Control_R`，按住时保持，松开即释放。可在 WowType 中将语音快捷键设为右 Ctrl。切换窗口、切换布局或收起键盘时也会释放。
 - **左 Ctrl** 在左下角，可按住再用另一根手指点字母。单手短点左 Ctrl（不到 0.35 秒）可让下一个键带上 Ctrl，再点一次可取消。Alt、Shift 和 Super 仍是先点修饰键，再点目标键。
-
-## 回退到 V3
-
-V3 和 V4 使用同一个扩展 ID。需要回退时，在另一个目录运行以下命令。安装后保存工作，注销再登录，布局偏好会保留。
-
-```bash
-git clone --branch v3 --single-branch https://github.com/Jack4A/PadKeys.git PadKeys-v3
-cd PadKeys-v3
-/usr/bin/python3 install.py
-```
 
 ## 中文输入
 
